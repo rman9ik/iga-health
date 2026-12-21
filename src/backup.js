@@ -174,6 +174,8 @@ const medLabels = {
   days: "Дни",
   time: "Время",
   enabled: "Активно",
+  startDate: "Начало курса",
+  endDate: "Последний день курса",
   source: "Источник",
   id: "Идентификатор",
 };

@@ -1,4 +1,4 @@
-const CACHE = "iga-shell-cloud-be1ccf6262d253a3";
+const CACHE = "iga-shell-cloud-76b37f6b1552fca0";
 const files = [
   "./",
   "./index.html",

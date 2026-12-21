@@ -79,10 +79,25 @@ export function bytes(image) {
 }
 const object = (x) => x && typeof x === "object" && !Array.isArray(x);
 const validDay = (s) =>
+  typeof s === "string" &&
   /^\d{4}-\d\d-\d\d$/.test(s) &&
   !isNaN(Date.parse(s)) &&
   new Date(s).toISOString().startsWith(s);
 const safeId = /^[A-Za-z0-9_-]{1,128}$/;
+// Calendar dates are local diary days. Both endpoints belong to the course.
+export function courseStatus(m, day) {
+  if (!m.enabled) return "Выключено";
+  if (m.startDate && day < m.startDate) return "Курс ещё не начался";
+  if (m.endDate && day > m.endDate) return "Курс завершён";
+  return "";
+}
+export function scheduled(m, day) {
+  return (
+    validDay(day) &&
+    !courseStatus(m, day) &&
+    m.days.includes(new Date(day + "T12:00:00Z").getUTCDay())
+  );
+}
 export function validate(key, value) {
   const [kind, ref, ...extra] = key.split(":");
   check(
@@ -111,6 +126,11 @@ export function validate(key, value) {
     check(
       value.id === ref &&
         strings("time", "name", "dose") &&
+        (value.startDate === undefined || validDay(value.startDate)) &&
+        (value.endDate === undefined || validDay(value.endDate)) &&
+        (!value.startDate ||
+          !value.endDate ||
+          value.startDate <= value.endDate) &&
         typeof value.enabled === "boolean" &&
         Array.isArray(value.days) &&
         value.days.length <= 7 &&

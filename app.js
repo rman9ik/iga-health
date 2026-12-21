@@ -10,6 +10,8 @@ import {
   flatten,
   resolve,
   blocked,
+  scheduled,
+  courseStatus,
   labels,
   hex,
   id,
@@ -31,6 +33,7 @@ let db,
   keys,
   tab = "med",
   day = today(),
+  calendarDay = day,
   busy = false,
   dirty = false,
   working = false,
@@ -128,6 +131,7 @@ async function refresh(target, force = false) {
   last = time;
   const stamps = new Map(rows.map((r) => [r.key, r.stamp]));
   const changed =
+    (tab === "med" && calendarDay !== today()) ||
     list.length !== rows.length ||
     list.some((r) => stamps.get(r.key) !== r.stamp);
   if (force || (changed && !dirty && !busy)) display(list);
@@ -319,7 +323,7 @@ async function enter(owner, address = "", device = false, needsLogin = false) {
   expired = needsLogin;
   email = address;
   tab = "med";
-  day = today();
+  calendarDay = day = today();
   if (!device && !needsLogin) localStorage.setItem(remembered, owner);
   await refresh(store, true);
   schedule(0);
@@ -587,11 +591,15 @@ function render() {
   ({ med, health, lab, stock, photo, export: exports, account })[tab]();
 }
 function med() {
+  const nowDay = today();
+  if (day === calendarDay) day = nowDay;
+  calendarDay = nowDay;
   note(
     "Добавьте назначения врача или восстановите личную резервную копию во вкладке Экспорт.",
   );
   let date = field(main, "Дата", "date", day, true);
-  date.onchange = () => {
+  date.oninput = date.onchange = () => {
+    if (!date.isConnected) return;
     day = date.value || today();
     render();
   };
@@ -608,14 +616,12 @@ function med() {
       render();
     });
   }
-  let wd = new Date(day + "T12:00:00").getDay(),
-    active = data.meds.filter(
-      (m) =>
-        m.enabled &&
-        m.days.includes(wd) &&
-        !disputed.has("meds:" + m.id) &&
-        !disputed.has("logs:" + day + "|" + m.id),
-    );
+  const active = data.meds.filter(
+    (m) =>
+      scheduled(m, day) &&
+      !disputed.has("meds:" + m.id) &&
+      !disputed.has("logs:" + day + "|" + m.id),
+  );
   let done = active.filter(
     (m) => data.logs[day + "|" + m.id]?.status === "Принял",
   ).length;
@@ -670,9 +676,23 @@ function med() {
     }
     el(
       "p",
-      `${m.time || "Время не задано"} · ${m.dose} · ${m.enabled ? "Активно" : "Выключено"}`,
+      `${m.time || "Время не задано"} · ${m.dose} · ${courseStatus(m, day) || "Активно"}`,
       a,
     );
+    if (m.startDate || m.endDate) {
+      const format = (d) => d.split("-").reverse().join(".");
+      el(
+        "p",
+        [
+          "Курс",
+          m.startDate && "с " + format(m.startDate),
+          m.endDate && "по " + format(m.endDate) + " включительно",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        a,
+      );
+    }
     btn("Настроить по назначению врача", () => editMed(m), a);
   });
   btn("Добавить назначение", () =>
@@ -708,6 +728,13 @@ function editMed(m) {
       m.source,
       true,
     );
+  const startDate = field(f, "Начало курса", "date", m.startDate),
+    endDate = field(f, "Последний день курса", "date", m.endDate);
+  el(
+    "small",
+    "Обе даты входят в курс. Если срок не ограничен, оставьте поля пустыми.",
+    f,
+  );
   let checks = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"].map((d, i) => {
     let l = el("label", d, f),
       c = el("input", undefined, l);
@@ -725,6 +752,8 @@ function editMed(m) {
     e.preventDefault();
     let days = checks.flatMap((c, i) => (c.checked ? [i] : []));
     if (en.checked && !days.length) return alert("Укажите подтверждённые дни");
+    if (startDate.value && endDate.value && startDate.value > endDate.value)
+      return alert("Последний день курса не может быть раньше начала.");
     commit(() => {
       let n = {
         ...m,
@@ -736,6 +765,10 @@ function editMed(m) {
         days,
         enabled: en.checked,
       };
+      if (startDate.value) n.startDate = startDate.value;
+      else delete n.startDate;
+      if (endDate.value) n.endDate = endDate.value;
+      else delete n.endDate;
       let i = data.meds.findIndex((x) => x.id === m.id);
       if (i < 0) data.meds.push(n);
       else data.meds[i] = n;
