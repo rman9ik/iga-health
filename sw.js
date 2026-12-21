@@ -1,1 +1,42 @@
-const CACHE='iga-shell-v1-public';const FILES=['./','./index.html','./style.css','./app.js','./manifest.json','./icon192.png','./icon512.png'];self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES))));self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith('iga-shell-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));self.addEventListener('fetch',e=>{if(e.request.method==='GET'&&new URL(e.request.url).origin===self.location.origin)e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request)))});
+const CACHE = "iga-shell-cloud-be1ccf6262d253a3";
+const files = [
+  "./",
+  "./index.html",
+  "./style.css",
+  "./app.js",
+  "./manifest.json",
+  "./icon192.png",
+  "./icon512.png",
+  "./vendor/auth.js",
+  "./src/config.js",
+  "./src/db.js",
+  "./src/cloud.js",
+  "./src/model.js",
+  "./src/backup.js",
+];
+const urls = new Set(files.map((f) => new URL(f, self.location.href).href));
+self.addEventListener("install", (e) =>
+  e.waitUntil(
+    caches
+      .open(CACHE)
+      .then((c) =>
+        c.addAll(files.map((f) => new Request(f, { cache: "reload" }))),
+      ),
+  ),
+);
+self.addEventListener("message", (e) => {
+  if (e.data === "activate") e.waitUntil(self.skipWaiting());
+});
+self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener("fetch", (e) => {
+  const url = new URL(e.request.url);
+  if (e.request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (e.request.mode === "navigate") url.search = "";
+  if (!urls.has(url.href)) return;
+  e.respondWith(
+    caches
+      .open(CACHE)
+      .then((c) => c.match(url.href))
+      .then((r) => r || fetch(e.request)),
+  );
+});
