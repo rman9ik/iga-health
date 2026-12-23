@@ -11,6 +11,8 @@ import {
   resolve,
   blocked,
   scheduled,
+  takenDays,
+  dailyPlan,
   courseStatus,
   labels,
   hex,
@@ -31,7 +33,9 @@ let db,
   rows = [],
   data,
   keys,
-  tab = "med",
+  tab = "today",
+  page = 0,
+  wellnessPeriod = "day",
   day = today(),
   calendarDay = day,
   busy = false,
@@ -131,7 +135,7 @@ async function refresh(target, force = false) {
   last = time;
   const stamps = new Map(rows.map((r) => [r.key, r.stamp]));
   const changed =
-    (tab === "med" && calendarDay !== today()) ||
+    calendarDay !== today() ||
     list.length !== rows.length ||
     list.some((r) => stamps.get(r.key) !== r.stamp);
   if (force || (changed && !dirty && !busy)) display(list);
@@ -322,7 +326,8 @@ async function enter(owner, address = "", device = false, needsLogin = false) {
   local = device;
   expired = needsLogin;
   email = address;
-  tab = "med";
+  tab = "today";
+  page = 0;
   calendarDay = day = today();
   if (!device && !needsLogin) localStorage.setItem(remembered, owner);
   await refresh(store, true);
@@ -561,14 +566,358 @@ function note(t) {
   el("p", t).className = "note";
 }
 const tabs = {
+  today: "Сегодня",
   med: "Лекарства",
+  journal: "Журнал",
+  settings: "Настройки",
+};
+const screens = {
+  ...tabs,
   health: "Самочувствие",
   lab: "Обследования",
   stock: "Аптечка",
   photo: "Фото",
   export: "Экспорт",
   account: "Облако",
+  orders: "Назначения",
+  history: "История приёма",
+  therapy: "План лечения",
 };
+const parents = {
+  health: "journal",
+  lab: "journal",
+  stock: "journal",
+  photo: "journal",
+  orders: "settings",
+  account: "settings",
+  export: "settings",
+  history: "med",
+  therapy: "med",
+};
+function go(screen) {
+  tab = screen;
+  page = 0;
+  render();
+  focusScreen();
+}
+function focusScreen() {
+  const title = main.querySelector("h2");
+  if (!title) return;
+  title.tabIndex = -1;
+  title.focus({ preventScroll: true });
+  window.scrollTo(0, 0);
+}
+function cards(items) {
+  const grid = el("div");
+  grid.className = "card-grid";
+  for (const [screen, caption] of items) {
+    const button = btn(screens[screen], () => go(screen), grid);
+    button.setAttribute("aria-label", screens[screen]);
+    button.className = "link-card";
+    button.dataset.destination = screen;
+    el("small", caption, button);
+  }
+}
+function overview() {
+  const date = today();
+  const scheduledToday = dailyMeds(date);
+  const done = scheduledToday.filter(
+    (m) => data.logs[date + "|" + m.id]?.status === "Принял",
+  ).length;
+  const card = el("section");
+  card.className = "today-card";
+  el(
+    "small",
+    new Intl.DateTimeFormat("ru", {
+      dateStyle: "full",
+      timeZone: "UTC",
+    }).format(new Date(date + "T12:00:00Z")),
+    card,
+  );
+  el("h3", "Приём сегодня", card);
+  el(
+    "p",
+    scheduledToday.length
+      ? "Принято " + done + " из " + scheduledToday.length
+      : "Нет запланированных приёмов",
+    card,
+  );
+  if (scheduledToday.length) {
+    const progress = el("progress", undefined, card);
+    progress.max = scheduledToday.length;
+    progress.value = done;
+    progress.setAttribute("aria-label", "Приём лекарств за сегодня");
+  }
+  btn(
+    "Открыть расписание",
+    () => {
+      day = date;
+      go("med");
+    },
+    card,
+  ).className = "primary";
+  wellnessCharts(date);
+  cards([
+    ["health", "Измерения и симптомы"],
+    ["lab", "Анализы и консультации"],
+    ["stock", "Упаковки и остатки"],
+  ]);
+}
+const wellnessMetrics = [
+  ["pulse", "♥", "Пульс", "уд/мин", "Пульс"],
+  [
+    "pressure",
+    "АД",
+    "Артериальное давление",
+    "мм рт. ст.",
+    "АД верхнее",
+    "АД нижнее",
+  ],
+  ["temperature", "°C", "Температура", "°C", "Температура °C"],
+  ["weight", "кг", "Вес", "кг", "Вес кг"],
+  ["oxygen", "O₂", "Сатурация", "%", "SpO2 %"],
+];
+const wellnessNumber = new Intl.NumberFormat("ru", {
+  maximumFractionDigits: 1,
+});
+function wellnessBuckets(date, period) {
+  const groups = new Map();
+  for (const record of data.health) {
+    if (record["Дата"] > date) continue;
+    const key = period === "year" ? record["Дата"].slice(0, 7) : record["Дата"];
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(record);
+  }
+  if (period === "day") {
+    return (groups.get(date) ?? [])
+      .sort((a, b) =>
+        String(a["Время"] ?? "").localeCompare(String(b["Время"] ?? "")),
+      )
+      .map((record) => ({
+        label: record["Время"] || "Без времени",
+        records: [record],
+      }));
+  }
+  const anchor = new Date(date + "T12:00:00Z");
+  const month = new Intl.DateTimeFormat("ru", {
+    month: "short",
+    timeZone: "UTC",
+  });
+  const yearly = period === "year";
+  const count = { week: 7, month: 30, year: 12 }[period];
+  return Array.from({ length: count }, (_, i) => {
+    const d = new Date(anchor);
+    if (yearly) d.setUTCMonth(d.getUTCMonth() + i - count + 1, 1);
+    else d.setUTCDate(d.getUTCDate() + i - count + 1);
+    const key = d.toISOString().slice(0, yearly ? 7 : 10);
+    return {
+      label: yearly ? month.format(d) : shortDate(key).slice(0, 5),
+      records: groups.get(key) ?? [],
+    };
+  });
+}
+function wellnessCharts(date) {
+  const section = el("section");
+  section.className = "wellness";
+  el("h3", "Самочувствие", section);
+  const picker = el("div", undefined, section);
+  picker.className = "period-picker";
+  picker.setAttribute("role", "group");
+  picker.setAttribute("aria-label", "Период графиков");
+  const periodLabel = el("p", undefined, section);
+  const content = el("div", undefined, section);
+  content.className = "wellness-grid";
+  for (const [period, title] of [
+    ["day", "День"],
+    ["week", "Неделя"],
+    ["month", "Месяц"],
+    ["year", "Год"],
+  ]) {
+    const button = btn(
+      title,
+      () => {
+        wellnessPeriod = period;
+        update();
+      },
+      picker,
+    );
+    button.dataset.period = period;
+  }
+  function update() {
+    for (const button of picker.children)
+      button.setAttribute(
+        "aria-pressed",
+        String(button.dataset.period === wellnessPeriod),
+      );
+    periodLabel.textContent = {
+      day: "Сегодня · " + shortDate(date),
+      week: "Последние 7 дней · среднее за день",
+      month: "Последние 30 дней · среднее за день",
+      year: "Последние 12 месяцев · среднее за месяц",
+    }[wellnessPeriod];
+    const buckets = wellnessBuckets(date, wellnessPeriod);
+    content.replaceChildren();
+    for (const metric of wellnessMetrics)
+      wellnessChart(metric, buckets, content);
+  }
+  update();
+}
+function measurementMean(records, field) {
+  const values = records
+    .map((r) =>
+      String(r[field] ?? "")
+        .trim()
+        .replace(",", "."),
+    )
+    .filter(Boolean)
+    .map(Number)
+    .filter(Number.isFinite);
+  return values.length
+    ? values.reduce((a, b) => a + b, 0) / values.length
+    : null;
+}
+function wellnessChart([key, icon, title, unit, ...fields], buckets, parent) {
+  const card = el("article", undefined, parent);
+  card.dataset.metric = key;
+  const heading = el("div", undefined, card);
+  heading.className = "metric-heading";
+  const badge = el("span", icon, heading);
+  badge.className = "metric-icon";
+  badge.setAttribute("aria-hidden", "true");
+  el("h4", title, heading);
+  const points = buckets.map(({ label, records }) => ({
+    label,
+    values: fields.map((field) => measurementMean(records, field)),
+  }));
+  const recorded = points.filter((p) => p.values.some((v) => v !== null));
+  if (!recorded.length) return el("p", "За этот период нет записей", card);
+  const format = (values) =>
+    values
+      .map((v) => (v === null ? "—" : wellnessNumber.format(v)))
+      .join(" / ");
+  const last = recorded.at(-1);
+  el("strong", format(last.values) + " " + unit, card).className =
+    "metric-value";
+  el("small", last.label, card);
+  const canvas = el("canvas", undefined, card);
+  canvas.width = 600;
+  canvas.height = 170;
+  canvas.setAttribute("aria-hidden", "true");
+  drawWellness(canvas, points, fields.length);
+  if (fields.length === 2) {
+    const legend = el("div", undefined, card);
+    legend.className = "pressure-legend";
+    el("small", "Верхнее", legend);
+    el("small", "Нижнее", legend);
+  }
+  const details = el("details", undefined, card);
+  el("summary", "Значения", details);
+  const list = el("ul", undefined, details);
+  for (const point of recorded)
+    el("li", point.label + " · " + format(point.values) + " " + unit, list);
+}
+function drawWellness(canvas, points, seriesCount) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  let low = Infinity,
+    high = -Infinity;
+  for (const point of points)
+    for (const value of point.values)
+      if (value !== null) {
+        low = Math.min(low, value);
+        high = Math.max(high, value);
+      }
+  const pad = (high - low) * 0.14 || Math.max(0.5, Math.abs(high) * 0.02);
+  const x = (i) =>
+    points.length === 1 ? 324 : 72 + (i * 504) / (points.length - 1);
+  const y = (v) => 135 - ((v - low + pad) * 124) / (high - low + 2 * pad);
+  ctx.font = "22px system-ui";
+  const colors = getComputedStyle(canvas);
+  ctx.fillStyle = colors.color;
+  ctx.textBaseline = "middle";
+  ctx.strokeStyle = "rgba(128,139,164,.45)";
+  for (const value of new Set([low, high])) {
+    ctx.fillText(wellnessNumber.format(value), 0, y(value), 64);
+    ctx.beginPath();
+    ctx.moveTo(72, y(value));
+    ctx.lineTo(576, y(value));
+    ctx.stroke();
+  }
+  if (points.length > 1) {
+    ctx.fillText(points[0].label, x(0), 156, 176);
+    ctx.textAlign = "right";
+    ctx.fillText(points.at(-1).label, x(points.length - 1), 156, 176);
+  }
+  for (let series = 0; series < seriesCount; series++) {
+    const color = colors
+      .getPropertyValue(series ? "--metric-secondary" : "--metric")
+      .trim();
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.lineWidth = 4;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (seriesCount === 1) {
+      const fill = ctx.createLinearGradient(0, 12, 0, 140);
+      fill.addColorStop(0, color + "55");
+      fill.addColorStop(1, color + "00");
+      ctx.fillStyle = fill;
+      let start = null;
+      for (let i = 0; i <= points.length; i++) {
+        const value = points[i]?.values[series];
+        if (value == null) {
+          if (start !== null) {
+            ctx.lineTo(x(i - 1), 140);
+            ctx.lineTo(x(start), 140);
+            ctx.closePath();
+            ctx.fill();
+            start = null;
+          }
+        } else if (start === null) {
+          start = i;
+          ctx.beginPath();
+          ctx.moveTo(x(i), y(value));
+        } else ctx.lineTo(x(i), y(value));
+      }
+      ctx.fillStyle = color;
+    }
+    ctx.beginPath();
+    let contiguous = false;
+    points.forEach((point, i) => {
+      const value = point.values[series];
+      if (value === null) {
+        contiguous = false;
+        return;
+      }
+      if (contiguous) ctx.lineTo(x(i), y(value));
+      else ctx.moveTo(x(i), y(value));
+      contiguous = true;
+    });
+    ctx.stroke();
+    points.forEach((point, i) => {
+      const value = point.values[series];
+      if (value === null) return;
+      ctx.beginPath();
+      ctx.arc(x(i), y(value), 5, 0, 2 * Math.PI);
+      ctx.fill();
+    });
+  }
+}
+function journal() {
+  cards([
+    ["health", "Измерения и симптомы"],
+    ["lab", "Анализы и консультации"],
+    ["stock", "Упаковки и остатки"],
+    ["photo", "Фотографии дневника"],
+    ["history", "Отметки по дням"],
+  ]);
+}
+function settings() {
+  cards([
+    ["orders", "Графики, дозировки и курсы"],
+    ["account", "Профиль, синхронизация и конфликты"],
+    ["export", "Резервные копии и таблицы"],
+  ]);
+}
 function render() {
   if (!db) return;
   dirty = false;
@@ -577,26 +926,221 @@ function render() {
   let nav = document.querySelector("#nav");
   nav.replaceChildren();
   Object.entries(tabs).forEach(([k, v]) => {
-    let b = btn(
-      v,
-      () => {
-        tab = k;
-        render();
-      },
-      nav,
-    );
-    if (k === tab) b.className = "active";
+    const b = btn(v, () => go(k), nav);
+    b.dataset.screen = k;
+    if (k === (parents[tab] ?? tab)) {
+      b.className = "active";
+      b.setAttribute("aria-current", "page");
+    }
   });
-  el("h2", tabs[tab]);
-  ({ med, health, lab, stock, photo, export: exports, account })[tab]();
+  if (parents[tab])
+    btn("‹ " + screens[parents[tab]], () => go(parents[tab])).className =
+      "back";
+  el("h2", screens[tab]).className = "screen-title";
+  if (tab !== "med") {
+    if (day === calendarDay) day = today();
+    calendarDay = today();
+  }
+  for (const p of plans()) {
+    if (!p.issue && p.first && p.m.enabled && p.buy <= today())
+      note(
+        p.m.name +
+          " · пора приобрести следующую упаковку. Остаток — " +
+          p.left +
+          " шт.",
+      );
+    if (!p.issue && p.review === today())
+      note(p.m.name + " · сегодня контроль — " + p.m.reviewName);
+  }
+  ({
+    today: overview,
+    med,
+    journal,
+    settings,
+    orders,
+    history: intakeHistory,
+    therapy: () => plans().forEach((p) => planCard(p, "med")),
+    health,
+    lab,
+    stock,
+    photo,
+    export: exports,
+    account,
+  })[tab]();
+}
+const shortDate = (d) => d.split("-").reverse().join(".");
+function plans() {
+  const current = today();
+  return data.meds
+    .filter((m) => m.tracking === "daily-unit")
+    .map((m) => {
+      const packs = data.stock.filter((x) => x.medId === m.id);
+      const pack = packs[0];
+      const conflict = rows.some(
+        (r) =>
+          blocked(r) &&
+          (r.key === "meds:" + m.id ||
+            (r.key.startsWith("logs:") && r.key.endsWith("|" + m.id)) ||
+            (r.key.startsWith("stock:") &&
+              [r.value, r.conflict?.value, ...(r.alternatives || [])].some(
+                (x) => x?.medId === m.id,
+              ))),
+      );
+      if (packs.length !== 1 || conflict)
+        return {
+          m,
+          issue:
+            "Проверьте связь с аптечкой и конфликты в разделе «Облако». Расчёт приостановлен.",
+        };
+      const p = dailyPlan(m, data.logs, pack, current);
+      if (p.first !== m.startDate || (p.first && p.first < pack["Дата"]))
+        return {
+          m,
+          issue:
+            "Начало курса и отметки расходятся. Проверьте синхронизацию и историю приёма.",
+        };
+      return { m, pack, ...p };
+    });
+}
+function planCard(p, section) {
+  const { m, pack, first, left, total, review, last, buy } = p;
+  const a = el("article");
+  el("strong", m.name, a);
+  if (p.issue) {
+    el("p", p.issue, a);
+    return;
+  }
+  const current = today();
+  if (section === "stock") {
+    el("p", pack["Препарат и форма"], a);
+    el(
+      "p",
+      "Приобретено " + shortDate(pack["Дата"]) + " · " + total + " шт.",
+      a,
+    );
+    for (const k of ["Производитель", "Серия", "Срок годности", "Комментарий"])
+      if (pack[k]) el("p", k + " — " + pack[k], a);
+  }
+  if (section === "med") {
+    el("p", m.time + " · " + m.dose + " ежедневно", a);
+    el("p", m.source, a);
+    el("p", m.purpose, a);
+    el("p", "Самоконтроль — " + m.monitor, a);
+  }
+  el("p", "Остаток — " + left + " из " + total + " шт.", a);
+  if (!first) {
+    el("p", "Приобретён · приём ещё не начат", a);
+    el("p", m.beforeStart, a).className = "note";
+    el(
+      "p",
+      m.reviewName +
+        " — через " +
+        m.reviewDays +
+        " дн. после первого приёма. Напоминание о покупке за " +
+        m.reminderDays +
+        " дн. до последней таблетки.",
+      a,
+    );
+    if (section === "med") {
+      const f = el("form", undefined, a);
+      const d = field(f, "Дата первого фактического приёма", "date", "", true);
+      d.min = pack["Дата"] > m.prescribed ? pack["Дата"] : m.prescribed;
+      d.max = current;
+      const agreed = field(f, "Согласовано с врачом", "checkbox", "", true);
+      const b = el("button", "Подтвердить первый приём", f);
+      b.type = "submit";
+      f.onsubmit = (e) => {
+        e.preventDefault();
+        const date = d.value;
+        if (!agreed.checked || !date || date < d.min || date > today()) return;
+        if (
+          !confirm(
+            "Подтверждаете, что уже приняли препарат «" +
+              m.name +
+              "» (" +
+              m.dose +
+              ") " +
+              shortDate(date) +
+              "? В дневнике появится отметка и включится ежедневный график на " +
+              m.time +
+              ".",
+          )
+        )
+          return;
+        recordDose(m, date, "Принял");
+      };
+    }
+    return;
+  }
+  el("p", "Первый приём — " + shortDate(first), a);
+  el("p", m.reviewName + " — " + shortDate(review), a);
+  if (p.used > total)
+    el("p", "Число отметок превышает запас. Проверьте пополнение.", a);
+  if (m.enabled || !left) {
+    el("p", "Последняя таблетка по расчёту — " + shortDate(last), a);
+    el("p", "Купить следующую упаковку — " + shortDate(buy), a);
+  } else el("p", "График выключен. Прогноз покупки приостановлен.", a);
+}
+function recordDose(m, date, status) {
+  const k = date + "|" + m.id,
+    tracked = m.tracking === "daily-unit";
+  if (tracked && date > today())
+    return alert("Нельзя отмечать приём за будущую дату.");
+  if (
+    tracked &&
+    date === m.startDate &&
+    status !== "Принял" &&
+    !confirm(
+      "Изменить первую отметку? Даты будут пересчитаны по следующему фактическому приёму. Если его нет, график отключится.",
+    )
+  )
+    return;
+  return commit(() => {
+    if (status === "Снять отметку") delete data.logs[k];
+    else
+      data.logs[k] = {
+        date,
+        name: m.name,
+        dose: m.dose,
+        time: m.time,
+        status,
+        recorded: new Date().toISOString(),
+      };
+    if (tracked) {
+      const first = takenDays(m, data.logs, today())[0];
+      if (first) {
+        m.startDate = first;
+        m.enabled = true;
+      } else {
+        delete m.startDate;
+        m.enabled = false;
+      }
+    }
+  });
+}
+function dailyMeds(date) {
+  const disputed = new Set(rows.filter(blocked).map((r) => r.key));
+  const paused = new Set(
+    plans()
+      .filter((p) => p.issue)
+      .map((p) => p.m.id),
+  );
+  return data.meds.filter(
+    (m) =>
+      scheduled(m, date) &&
+      !paused.has(m.id) &&
+      !disputed.has("meds:" + m.id) &&
+      !disputed.has("logs:" + date + "|" + m.id),
+  );
 }
 function med() {
   const nowDay = today();
   if (day === calendarDay) day = nowDay;
   calendarDay = nowDay;
-  note(
-    "Добавьте назначения врача или восстановите личную резервную копию во вкладке Экспорт.",
-  );
+  const tools = el("div");
+  tools.className = "row screen-tools";
+  btn("История приёма", () => go("history"), tools);
+  if (plans().length) btn("План лечения", () => go("therapy"), tools);
   let date = field(main, "Дата", "date", day, true);
   date.oninput = date.onchange = () => {
     if (!date.isConnected) return;
@@ -611,17 +1155,9 @@ function med() {
     note(
       "Расписание неполное. Есть расхождения в назначениях или отметках. Спорные позиции не включены в подсчёт. Сверьте их с назначениями врача в разделе «Облако».",
     );
-    btn("Сравнить варианты", () => {
-      tab = "account";
-      render();
-    });
+    btn("Сравнить варианты", () => go("account"));
   }
-  const active = data.meds.filter(
-    (m) =>
-      scheduled(m, day) &&
-      !disputed.has("meds:" + m.id) &&
-      !disputed.has("logs:" + day + "|" + m.id),
-  );
+  const active = dailyMeds(day);
   let done = active.filter(
     (m) => data.logs[day + "|" + m.id]?.status === "Принял",
   ).length;
@@ -641,28 +1177,26 @@ function med() {
       let k = day + "|" + m.id;
       el("p", data.logs[k]?.status || "Нет отметки", a);
       let r = el("div", undefined, a);
-      r.className = "row";
+      r.className = "dose-actions";
       ["Принял", "Пропустил", "Снять отметку"].forEach((s) =>
-        btn(
-          s,
-          () =>
-            commit(() => {
-              if (s === "Снять отметку") delete data.logs[k];
-              else
-                data.logs[k] = {
-                  date: day,
-                  name: m.name,
-                  dose: m.dose,
-                  time: m.time,
-                  status: s,
-                  recorded: new Date().toISOString(),
-                };
-            }),
-          r,
-        ),
+        btn(s, () => recordDose(m, day, s), r),
       );
     });
-  el("h2", "Настройка назначений");
+  if (!active.length) note("На выбранную дату нет запланированных приёмов.");
+}
+function orders() {
+  const disputed = new Set(rows.filter(blocked).map((r) => r.key));
+  btn("Добавить назначение", () =>
+    editMed({
+      id: id(),
+      name: "",
+      dose: "",
+      time: "",
+      days: [],
+      enabled: false,
+      source: "",
+    }),
+  ).className = "primary";
   data.meds.forEach((m) => {
     let a = el("article");
     el("strong", m.name, a);
@@ -695,28 +1229,46 @@ function med() {
     }
     btn("Настроить по назначению врача", () => editMed(m), a);
   });
-  btn("Добавить назначение", () =>
-    editMed({
-      id: crypto.randomUUID(),
-      name: "",
-      dose: "",
-      time: "",
-      days: [],
-      enabled: false,
-      source: "",
-    }),
+}
+function intakeHistory() {
+  const entries = Object.values(data.logs).sort(
+    (a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time),
   );
-  el("h2", "История отметок");
-  Object.values(data.logs)
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .forEach((x) =>
-      el("p", `${x.date} ${x.time} · ${x.name} ${x.dose} — ${x.status}`),
-    );
+  let lastDate;
+  paged(
+    entries,
+    (x) => {
+      if (lastDate !== x.date) el("h3", shortDate((lastDate = x.date)));
+      const card = el("article");
+      el("strong", x.time + " · " + x.name, card);
+      el("p", x.dose + " · " + x.status, card);
+    },
+    "Отметок о приёме пока нет.",
+  );
+}
+function paged(items, draw, empty = "Записей пока нет.") {
+  const size = 7;
+  if (!items.length) return el("p", empty);
+  const count = Math.ceil(items.length / size);
+  page = Math.min(page, count - 1);
+  items.slice(page * size, (page + 1) * size).forEach(draw);
+  if (count === 1) return;
+  const controls = el("div");
+  controls.className = "row pagination";
+  const turn = (step) => {
+    page += step;
+    render();
+    focusScreen();
+  };
+  btn("Назад", () => turn(-1), controls).disabled = page === 0;
+  el("small", "Страница " + (page + 1) + " из " + count, controls);
+  btn("Дальше", () => turn(1), controls).disabled = page + 1 === count;
 }
 function editMed(m) {
   dirty = true;
   main.replaceChildren();
-  el("h2", "Подтверждение назначения");
+  el("h2", "Подтверждение назначения").className = "screen-title";
+  focusScreen();
   let f = el("form"),
     name = field(f, "Препарат", "text", m.name, true),
     dose = field(f, "Доза", "text", m.dose, true),
@@ -746,6 +1298,16 @@ function editMed(m) {
     en = el("input", undefined, l);
   en.type = "checkbox";
   en.checked = m.enabled;
+  if (m.tracking === "daily-unit") {
+    for (const box of checks) box.disabled = true;
+    startDate.disabled = endDate.disabled = true;
+    en.disabled = !m.startDate;
+    el(
+      "p",
+      "Учёт по одной таблетке в сутки. Начало графика определяется подтверждённым первым приёмом.",
+      f,
+    );
+  }
   let b = el("button", "Сохранить", f);
   b.type = "submit";
   f.onsubmit = (e) => {
@@ -777,48 +1339,66 @@ function editMed(m) {
   btn("Отмена", render);
 }
 function records(key, fields) {
-  let editing = null;
-  let f = el("form"),
-    inputs = fields.map(([n, t, v, r]) => field(f, n, t, v, r));
-  let b = el("button", "Сохранить запись", f);
+  btn("Добавить запись", () => recordForm(key, fields)).className = "primary";
+  const items = data[key]
+    .map((x, i) => ({ x, i }))
+    .filter(
+      ({ x }) =>
+        !(
+          key === "stock" &&
+          x.medId &&
+          data.meds.some((m) => m.id === x.medId && m.tracking === "daily-unit")
+        ),
+    )
+    .sort((a, b) => b.x["Дата"].localeCompare(a.x["Дата"]) || b.i - a.i);
+  paged(items, ({ x, i }) => {
+    const card = el("article");
+    for (const [name, value] of Object.entries(x))
+      if (value) el("p", name + ": " + value, card);
+    btn("Изменить", () => recordForm(key, fields, x), card);
+    btn(
+      "Удалить",
+      () => {
+        if (confirm("Удалить запись?")) commit(() => data[key].splice(i, 1));
+      },
+      card,
+    );
+  });
+}
+function recordForm(key, fields, editing) {
+  dirty = true;
+  main.replaceChildren();
+  el("h2", editing ? "Изменить запись" : "Новая запись").className =
+    "screen-title";
+  focusScreen();
+  const f = el("form");
+  const inputs = fields.map(([n, t, v, r]) =>
+    field(f, n, t, editing ? (editing[n] ?? "") : v, r),
+  );
+  const b = el(
+    "button",
+    editing ? "Сохранить изменения" : "Сохранить запись",
+    f,
+  );
   b.type = "submit";
+  b.className = "primary";
   f.onsubmit = (e) => {
     e.preventDefault();
     const values = Object.fromEntries(
       fields.map(([n], i) => [n, inputs[i].value]),
     );
-    commit(() =>
-      editing ? Object.assign(editing, values) : data[key].push(values),
-    );
-  };
-  data[key]
-    .map((x, i) => ({ x, i }))
-    .reverse()
-    .forEach(({ x, i }) => {
-      let a = el("article");
-      Object.entries(x).forEach(([k, v]) => {
-        if (v) el("p", `${k}: ${v}`, a);
-      });
-      btn(
-        "Изменить",
-        () => {
-          dirty = true;
-          editing = x;
-          inputs.forEach((input, j) => (input.value = x[fields[j][0]] ?? ""));
-          b.textContent = "Сохранить изменения";
-          f.scrollIntoView();
-          inputs[0].focus();
-        },
-        a,
-      );
-      btn(
-        "Удалить",
-        () => {
-          if (confirm("Удалить запись?")) commit(() => data[key].splice(i, 1));
-        },
-        a,
-      );
+    commit(() => {
+      if (editing) Object.assign(editing, values);
+      else {
+        page = 0;
+        data[key].push(values);
+      }
     });
+  };
+  btn("Отмена", () => {
+    render();
+    focusScreen();
+  });
 }
 function health() {
   records("health", [
@@ -828,6 +1408,11 @@ function health() {
     ["АД нижнее", "number", ""],
     ["Пульс", "number", ""],
     ["Вес кг", "number", ""],
+    ["Выпито жидкости, мл", "number", ""],
+    ["Выделено жидкости, мл", "number", ""],
+    ["Головокружение", "text", ""],
+    ["Слабость", "text", ""],
+    ["Состояние ЖКТ", "text", ""],
     ["Температура °C", "number", ""],
     ["SpO2 %", "number", ""],
     ["Самочувствие / моча / высыпания", "textarea", ""],
@@ -837,6 +1422,11 @@ function health() {
   );
 }
 function lab() {
+  plans()
+    .filter((p) => p.review)
+    .forEach((p) =>
+      note(p.m.name + " · " + p.m.reviewName + " — " + shortDate(p.review)),
+    );
   note("Записывайте обследования и рекомендации врача.");
   records("lab", [
     ["Дата", "date", today(), true],
@@ -847,6 +1437,7 @@ function lab() {
   ]);
 }
 function stock() {
+  plans().forEach((p) => planCard(p, "stock"));
   records("stock", [
     ["Дата", "date", today(), true],
     ["Препарат и форма", "text", "", true],
@@ -856,14 +1447,28 @@ function stock() {
   ]);
   data.stock.forEach((x) => {
     if (
+      !x.medId &&
       x["Порог покупки (шт.)"] !== "" &&
       Number(x["Остаток (шт.)"]) <= Number(x["Порог покупки (шт.)"])
     )
       note("Проверить запас: " + x["Препарат и форма"]);
   });
-  note("Остатки вводятся вручную, автоматически не списываются.");
+  note(
+    "Для связанных упаковок остаток рассчитывается по отметкам «Принял». Для прочих препаратов остатки вводятся вручную.",
+  );
 }
 function photo() {
+  btn("Добавить фото", photoForm).className = "primary";
+  const items = data.photo
+    .map((x, i) => ({ x, i }))
+    .sort((a, b) => b.x.date.localeCompare(a.x.date) || b.i - a.i);
+  paged(items, ({ x, i }) => photoCard(x, i), "Фотографий пока нет.");
+}
+function photoForm() {
+  dirty = true;
+  main.replaceChildren();
+  el("h2", "Новое фото").className = "screen-title";
+  focusScreen();
   let f = el("form"),
     d = field(f, "Дата", "date", today(), true),
     n = field(f, "Описание", "textarea"),
@@ -910,38 +1515,42 @@ function photo() {
       alert("Не удалось прочитать фото. Попробуйте JPEG или PNG до 16 МБ.");
     }
   };
-  data.photo.forEach((x, i) => {
-    let a = el("article");
-    el("p", x.date + " · " + x.note, a);
-    if (/^data:image\/jpeg;base64,/.test(x.image)) {
-      let im = el("img", undefined, a);
-      im.src = x.image;
-      im.alt = "Фото симптомов";
-    }
-    btn(
-      "Изменить описание",
-      () => {
-        const value = prompt("Описание", x.note);
-        if (value !== null)
-          commit(() => {
-            x.note = value;
-          });
-      },
-      a,
-    );
-    btn(
-      "Удалить",
-      () => {
-        if (
-          confirm(
-            "Удалить фото из дневника? Исходный файл и приватная копия сохранятся.",
-          )
-        )
-          commit(() => data.photo.splice(i, 1));
-      },
-      a,
-    );
+  btn("Отмена", () => {
+    render();
+    focusScreen();
   });
+}
+function photoCard(x, i) {
+  let a = el("article");
+  el("p", x.date + " · " + x.note, a);
+  if (/^data:image\/jpeg;base64,/.test(x.image)) {
+    let im = el("img", undefined, a);
+    im.src = x.image;
+    im.alt = "Фото симптомов";
+  }
+  btn(
+    "Изменить описание",
+    () => {
+      const value = prompt("Описание", x.note);
+      if (value !== null)
+        commit(() => {
+          x.note = value;
+        });
+    },
+    a,
+  );
+  btn(
+    "Удалить",
+    () => {
+      if (
+        confirm(
+          "Удалить фото из дневника? Исходный файл и приватная копия сохранятся.",
+        )
+      )
+        commit(() => data.photo.splice(i, 1));
+    },
+    a,
+  );
 }
 function download(name, body, type) {
   let a = document.createElement("a");
@@ -1046,7 +1655,17 @@ function exports() {
         () =>
           download(
             k + "-" + today() + ".csv",
-            csv(Object.values(data[k])),
+            csv(
+              Object.values(data[k]).map((x) => {
+                if (k !== "stock" || !x.medId) return x;
+                const p = plans().find((p) => p.pack === x);
+                return {
+                  ...x,
+                  "Количество при покупке": x["Остаток (шт.)"],
+                  "Остаток (шт.)": p?.left ?? "Требуется сверка",
+                };
+              }),
+            ),
             "text/csv;charset=utf-8",
           ),
         csvPanel,

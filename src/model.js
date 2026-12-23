@@ -86,10 +86,47 @@ const validDay = (s) =>
 const safeId = /^[A-Za-z0-9_-]{1,128}$/;
 // Calendar dates are local diary days. Both endpoints belong to the course.
 export function courseStatus(m, day) {
+  if (m.tracking === "daily-unit" && !m.startDate) return "Приём ещё не начат";
   if (!m.enabled) return "Выключено";
   if (m.startDate && day < m.startDate) return "Курс ещё не начался";
   if (m.endDate && day > m.endDate) return "Курс завершён";
   return "";
+}
+// Use civil dates, independently of the device time zone and DST.
+function shiftDay(day, count) {
+  const date = new Date(day + "T12:00:00Z");
+  date.setUTCDate(date.getUTCDate() + count);
+  return date.toISOString().slice(0, 10);
+}
+export function takenDays(m, logs, today) {
+  return Object.entries(logs)
+    .filter(
+      ([key, log]) =>
+        key === log.date + "|" + m.id &&
+        log.date <= today &&
+        log.status === "Принял",
+    )
+    .map(([, log]) => log.date)
+    .sort();
+}
+// A package stores the quantity received. Never decrement it on sync or render.
+export function dailyPlan(m, logs, pack, today) {
+  const taken = takenDays(m, logs, today);
+  const first = taken[0];
+  const total = Number(pack["Остаток (шт.)"]);
+  const left = Math.max(0, total - taken.length);
+  const result = { first, total, left, used: taken.length };
+  if (!first) return result;
+  result.review = shiftDay(first, m.reviewDays);
+  const marked = ["Принял", "Пропустил"].includes(
+    logs[today + "|" + m.id]?.status,
+  );
+  // The final dose day is inclusive. A missed or unrecorded past dose uses no stock.
+  result.last = left
+    ? shiftDay(today, left - 1 + Number(marked))
+    : taken[total - 1];
+  result.buy = shiftDay(result.last, -m.reminderDays);
+  return result;
 }
 export function scheduled(m, day) {
   return (
@@ -123,6 +160,19 @@ export function validate(key, value) {
   }
   const strings = (...keys) => keys.every((k) => typeof value[k] === "string");
   if (kind === "meds") {
+    if (value.tracking === "daily-unit") {
+      check(
+        strings("source", "purpose", "beforeStart", "monitor", "reviewName") &&
+          validDay(value.prescribed) &&
+          (!value.enabled || !!value.startDate) &&
+          !value.endDate &&
+          Array.isArray(value.days) &&
+          new Set(value.days).size === 7 &&
+          [value.reviewDays, value.reminderDays].every(
+            (n) => Number.isInteger(n) && n > 0 && n <= 3650,
+          ),
+      );
+    }
     check(
       value.id === ref &&
         strings("time", "name", "dose") &&
@@ -149,7 +199,19 @@ export function validate(key, value) {
         !Object.hasOwn(value, "digest"),
     );
     bytes(value.image);
-  } else check(validDay(value["Дата"]));
+  } else {
+    check(validDay(value["Дата"]));
+    if (kind === "stock" && value.medId !== undefined) {
+      const count = Number(value["Остаток (шт.)"]);
+      check(
+        strings("medId", "Препарат и форма") &&
+          safeId.test(value.medId) &&
+          Number.isInteger(count) &&
+          count > 0 &&
+          count <= 10000,
+      );
+    }
+  }
   const meta = { ...value };
   if (kind === "photo") delete meta.image;
   check(new TextEncoder().encode(JSON.stringify(meta)).length <= 100000);

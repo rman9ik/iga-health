@@ -177,10 +177,19 @@ const medLabels = {
   startDate: "Начало курса",
   endDate: "Последний день курса",
   source: "Источник",
+  tracking: "Режим учёта",
+  prescribed: "Дата назначения",
+  purpose: "Цель",
+  beforeStart: "До начала",
+  monitor: "Самоконтроль",
+  reviewName: "Контроль",
+  reviewDays: "Дней до контроля",
+  reminderDays: "Дней до окончания запаса",
   id: "Идентификатор",
 };
 export function describeField(kind, k, v) {
   if (kind !== "meds") return [k, v];
+  if (k === "tracking" && v === "daily-unit") v = "По одной таблетке в день";
   if (k === "days" && Array.isArray(v))
     v = v.map((d) => ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"][d]).join(", ");
   if (k === "enabled" && typeof v === "boolean") v = v ? "Да" : "Нет";

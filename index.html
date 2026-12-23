@@ -19,30 +19,30 @@
   </head>
   <body>
     <header>
-      <small>ЛИЧНЫЙ МЕДИЦИНСКИЙ ДНЕВНИК · 2.0 RC2</small>
+      <small>ЛИЧНЫЙ МЕДИЦИНСКИЙ ДНЕВНИК · 2.0 RC4</small>
       <h1>IgA — Контроль лечения</h1>
-      <p>Не заменяет назначения врача · Алматы</p>
-      <section class="summary">
-        <div class="row">
-          <div aria-live="polite">
-            <strong id="state">Открытие дневника…</strong>
+      <div class="sync-strip">
+        <strong id="state" aria-live="polite">Открытие дневника…</strong>
+        <details class="sync-details">
+          <summary>Профиль и обмен</summary>
+          <div class="row">
             <p id="identity"></p>
+            <button id="manual" class="primary" hidden>Синхронизировать</button>
+            <button id="logout" hidden>Выйти</button>
           </div>
-          <button id="manual" class="primary" hidden>Синхронизировать</button>
-          <button id="logout" hidden>Выйти</button>
-        </div>
-        <small id="details"></small>
+          <small id="details"></small>
+        </details>
         <p id="problem" role="alert"></p>
         <button id="review" hidden></button>
         <button id="refresh" hidden>Показать новые данные</button>
         <button id="update" hidden>Доступна новая версия · Обновить</button>
         <div id="notice" role="alert"></div>
-      </section>
+      </div>
     </header>
     <nav id="nav" aria-label="Разделы"></nav>
     <main id="main"></main>
     <footer>
-      Версия 2.0 RC2 · Системные уведомления через Apple «Здоровье»
+      Версия 2.0 RC4 · Алматы · Системные уведомления через Apple «Здоровье»
     </footer>
     <script type="module" src="app.js"></script>
   </body>
