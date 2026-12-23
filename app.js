@@ -36,6 +36,7 @@ let db,
   tab = "today",
   page = 0,
   wellnessPeriod = "day",
+  wellnessDetails = [],
   day = today(),
   calendarDay = day,
   busy = false,
@@ -680,7 +681,28 @@ const wellnessMetrics = [
 const wellnessNumber = new Intl.NumberFormat("ru", {
   maximumFractionDigits: 1,
 });
-function wellnessBuckets(date, period) {
+const wellnessDateLabel = new Intl.DateTimeFormat("ru", {
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const wellnessMonthLabel = new Intl.DateTimeFormat("ru", {
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+function calendarWeek(selected) {
+  const start = new Date(selected + "T12:00:00Z");
+  start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+  return Array.from({ length: 7 }, (_, index) => {
+    const day = new Date(start);
+    day.setUTCDate(day.getUTCDate() + index);
+    return day.toISOString().slice(0, 10);
+  });
+}
+function wellnessBuckets(date, period, selected) {
   const groups = new Map();
   for (const record of data.health) {
     if (record["Дата"] > date) continue;
@@ -689,7 +711,7 @@ function wellnessBuckets(date, period) {
     groups.get(key).push(record);
   }
   if (period === "day") {
-    return (groups.get(date) ?? [])
+    return (groups.get(selected ?? date) ?? [])
       .sort((a, b) =>
         String(a["Время"] ?? "").localeCompare(String(b["Время"] ?? "")),
       )
@@ -698,20 +720,37 @@ function wellnessBuckets(date, period) {
         records: [record],
       }));
   }
-  const anchor = new Date(date + "T12:00:00Z");
+  if (period === "week" && selected)
+    return calendarWeek(selected).map((key) => ({
+      key,
+      label: shortDate(key).slice(0, 5),
+      fullLabel: wellnessDateLabel.format(new Date(key + "T12:00:00Z")),
+      records: groups.get(key) ?? [],
+    }));
+  const anchor = new Date((selected ? selected + "-01" : date) + "T12:00:00Z");
   const month = new Intl.DateTimeFormat("ru", {
     month: "short",
     timeZone: "UTC",
   });
   const yearly = period === "year";
-  const count = { week: 7, month: 30, year: 12 }[period];
+  const count = selected
+    ? selected === date.slice(0, 7)
+      ? Number(date.slice(8))
+      : new Date(
+          Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() + 1, 0),
+        ).getUTCDate()
+    : { week: 7, month: 30, year: 12 }[period];
   return Array.from({ length: count }, (_, i) => {
     const d = new Date(anchor);
     if (yearly) d.setUTCMonth(d.getUTCMonth() + i - count + 1, 1);
-    else d.setUTCDate(d.getUTCDate() + i - count + 1);
+    else d.setUTCDate(selected ? i + 1 : d.getUTCDate() + i - count + 1);
     const key = d.toISOString().slice(0, yearly ? 7 : 10);
     return {
       label: yearly ? month.format(d) : shortDate(key).slice(0, 5),
+      key,
+      fullLabel: yearly
+        ? wellnessMonthLabel.format(d)
+        : wellnessDateLabel.format(d),
       records: groups.get(key) ?? [],
     };
   });
@@ -725,6 +764,9 @@ function wellnessCharts(date) {
   picker.setAttribute("role", "group");
   picker.setAttribute("aria-label", "Период графиков");
   const periodLabel = el("p", undefined, section);
+  periodLabel.tabIndex = -1;
+  const detailControls = el("div", undefined, section);
+  detailControls.className = "wellness-detail-controls";
   const content = el("div", undefined, section);
   content.className = "wellness-grid";
   for (const [period, title] of [
@@ -737,6 +779,7 @@ function wellnessCharts(date) {
       title,
       () => {
         wellnessPeriod = period;
+        wellnessDetails = [];
         update();
       },
       picker,
@@ -749,16 +792,61 @@ function wellnessCharts(date) {
         "aria-pressed",
         String(button.dataset.period === wellnessPeriod),
       );
-    periodLabel.textContent = {
-      day: "Сегодня · " + shortDate(date),
-      week: "Последние 7 дней · среднее за день",
-      month: "Последние 30 дней · среднее за день",
-      year: "Последние 12 месяцев · среднее за месяц",
-    }[wellnessPeriod];
-    const buckets = wellnessBuckets(date, wellnessPeriod);
+    const selected = wellnessDetails.at(-1);
+    const period = selected?.period ?? wellnessPeriod;
+    periodLabel.textContent = selected
+      ? selected.label
+      : {
+          day: "Сегодня · " + shortDate(date),
+          week: "Последние 7 дней · среднее за день",
+          month: "Последние 30 дней · среднее за день",
+          year: "Последние 12 месяцев · среднее за месяц",
+        }[period];
+    detailControls.replaceChildren();
+    if (selected)
+      btn(
+        "‹ К предыдущему графику",
+        () => {
+          wellnessDetails.pop();
+          update();
+          focusPeriod();
+        },
+        detailControls,
+      );
+    if (period !== "day")
+      el(
+        "small",
+        {
+          year: "Нажмите на график, чтобы открыть месяц.",
+          month:
+            "Наведите, чтобы увидеть график дня. Нажмите, чтобы открыть его неделю.",
+          week: "Наведите, чтобы увидеть график дня. Нажмите, чтобы открыть его измерения.",
+        }[period],
+        detailControls,
+      );
+    const buckets = wellnessBuckets(date, period, selected?.key);
+    const open =
+      period === "day"
+        ? null
+        : (point) => {
+            const week = period === "month" ? calendarWeek(point.key) : null;
+            wellnessDetails.push({
+              period: period === "year" ? "month" : week ? "week" : "day",
+              key: point.key,
+              label: week
+                ? "Неделя · " + shortDate(week[0]) + " — " + shortDate(week[6])
+                : point.fullLabel,
+            });
+            update();
+            focusPeriod();
+          };
     content.replaceChildren();
     for (const metric of wellnessMetrics)
-      wellnessChart(metric, buckets, content);
+      wellnessChart(metric, buckets, content, open, date, period);
+  }
+  function focusPeriod() {
+    periodLabel.focus({ preventScroll: true });
+    periodLabel.scrollIntoView({ block: "nearest" });
   }
   update();
 }
@@ -776,7 +864,30 @@ function measurementMean(records, field) {
     ? values.reduce((a, b) => a + b, 0) / values.length
     : null;
 }
-function wellnessChart([key, icon, title, unit, ...fields], buckets, parent) {
+function wellnessPoints(buckets, fields) {
+  return buckets.map(({ label, key, fullLabel, records }) => ({
+    label,
+    key,
+    fullLabel,
+    values: fields.map((field) => measurementMean(records, field)),
+  }));
+}
+const hasMeasurements = (point) => point.values.some((value) => value !== null);
+function chartCanvas(parent) {
+  const canvas = el("canvas", undefined, parent);
+  canvas.width = 600;
+  canvas.height = 170;
+  canvas.setAttribute("aria-hidden", "true");
+  return canvas;
+}
+function wellnessChart(
+  [key, icon, title, unit, ...fields],
+  buckets,
+  parent,
+  open,
+  date,
+  period,
+) {
   const card = el("article", undefined, parent);
   card.dataset.metric = key;
   const heading = el("div", undefined, card);
@@ -785,11 +896,8 @@ function wellnessChart([key, icon, title, unit, ...fields], buckets, parent) {
   badge.className = "metric-icon";
   badge.setAttribute("aria-hidden", "true");
   el("h4", title, heading);
-  const points = buckets.map(({ label, records }) => ({
-    label,
-    values: fields.map((field) => measurementMean(records, field)),
-  }));
-  const recorded = points.filter((p) => p.values.some((v) => v !== null));
+  const points = wellnessPoints(buckets, fields);
+  const recorded = points.filter(hasMeasurements);
   if (!recorded.length) return el("p", "За этот период нет записей", card);
   const format = (values) =>
     values
@@ -799,11 +907,73 @@ function wellnessChart([key, icon, title, unit, ...fields], buckets, parent) {
   el("strong", format(last.values) + " " + unit, card).className =
     "metric-value";
   el("small", last.label, card);
-  const canvas = el("canvas", undefined, card);
-  canvas.width = 600;
-  canvas.height = 170;
-  canvas.setAttribute("aria-hidden", "true");
+  const plot = el("div", undefined, card);
+  plot.className = "chart-plot";
+  const canvas = chartCanvas(plot);
   drawWellness(canvas, points, fields.length);
+  const readPoint = (point) =>
+    (point.fullLabel ?? point.label) +
+    " · " +
+    format(point.values) +
+    " " +
+    unit;
+  const hint = el("p", undefined, card);
+  hint.className = "chart-hint";
+  const peek = el("div", undefined, plot);
+  peek.className = "chart-peek";
+  peek.hidden = true;
+  const peekPeriod = period === "year" ? "month" : "day";
+  function showPreview(point) {
+    peek.replaceChildren();
+    peek.hidden = !point;
+    if (!point) return;
+    el("strong", point.fullLabel, peek);
+    const previewPoints = wellnessPoints(
+      wellnessBuckets(date, peekPeriod, point.key),
+      fields,
+    );
+    const count = previewPoints.filter(hasMeasurements).length;
+    if (!count) {
+      el("small", "За этот период нет записей", peek);
+      return;
+    }
+    const preview = chartCanvas(peek);
+    drawWellness(preview, previewPoints, fields.length);
+    el("small", unit + " · точек " + count, peek);
+  }
+  const indexAt = (event) => {
+    const rect = canvas.getBoundingClientRect();
+    const coordinate =
+      ((event.clientX - rect.left) * canvas.width) / rect.width;
+    return points.length === 1
+      ? 0
+      : Math.min(
+          points.length - 1,
+          Math.max(
+            0,
+            Math.round(((coordinate - 72) / 504) * (points.length - 1)),
+          ),
+        );
+  };
+  let active = -1;
+  function showPoint(index) {
+    if (index === active) return;
+    active = index;
+    const point = points[index];
+    if (open) showPreview(point);
+    else hint.textContent = point ? readPoint(point) : "";
+    drawWellness(canvas, points, fields.length, index);
+  }
+  canvas.addEventListener("pointermove", (event) => {
+    if (event.pointerType !== "touch") showPoint(indexAt(event));
+  });
+  canvas.addEventListener("pointerleave", () => showPoint(-1));
+  canvas.addEventListener("click", (event) => {
+    const index = indexAt(event);
+    if (open) open(points[index]);
+    else showPoint(index);
+  });
+  if (open) canvas.classList.add("chart-drilldown");
   if (fields.length === 2) {
     const legend = el("div", undefined, card);
     legend.className = "pressure-legend";
@@ -813,12 +983,18 @@ function wellnessChart([key, icon, title, unit, ...fields], buckets, parent) {
   const details = el("details", undefined, card);
   el("summary", "Значения", details);
   const list = el("ul", undefined, details);
-  for (const point of recorded)
-    el("li", point.label + " · " + format(point.values) + " " + unit, list);
+  for (const point of recorded) {
+    const item = el("li", undefined, list);
+    if (open)
+      btn(readPoint(point), () => open(point), item).className =
+        "chart-value-link";
+    else item.textContent = readPoint(point);
+  }
 }
-function drawWellness(canvas, points, seriesCount) {
+function drawWellness(canvas, points, seriesCount, active = -1) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
   let low = Infinity,
     high = -Infinity;
   for (const point of points)
@@ -832,10 +1008,17 @@ function drawWellness(canvas, points, seriesCount) {
     points.length === 1 ? 324 : 72 + (i * 504) / (points.length - 1);
   const y = (v) => 135 - ((v - low + pad) * 124) / (high - low + 2 * pad);
   ctx.font = "22px system-ui";
+  ctx.textAlign = "left";
   const colors = getComputedStyle(canvas);
   ctx.fillStyle = colors.color;
   ctx.textBaseline = "middle";
   ctx.strokeStyle = "rgba(128,139,164,.45)";
+  if (active >= 0) {
+    ctx.beginPath();
+    ctx.moveTo(x(active), 10);
+    ctx.lineTo(x(active), 140);
+    ctx.stroke();
+  }
   for (const value of new Set([low, high])) {
     ctx.fillText(wellnessNumber.format(value), 0, y(value), 64);
     ctx.beginPath();
