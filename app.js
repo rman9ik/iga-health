@@ -17,6 +17,11 @@ import {
   labels,
   hex,
   id,
+  labMime,
+  labDocumentLimit,
+  checkLabDocument,
+  labDocumentBytes,
+  encodeLabDocument,
 } from "./src/model.js";
 import {
   archive,
@@ -29,6 +34,7 @@ const $ = (s) => document.querySelector(s);
 const main = $("#main"),
   sessionKey = "iga-auth-v2",
   remembered = "iga-offline-owner";
+const labObjectUrls = new Set();
 let db,
   rows = [],
   data,
@@ -298,6 +304,8 @@ setInterval(() => {
 let epoch = 0;
 function lock() {
   labMetric = "";
+  for (const url of labObjectUrls) URL.revokeObjectURL(url);
+  labObjectUrls.clear();
   epoch++;
   clearTimeout(timer);
   db?.close();
@@ -1529,7 +1537,12 @@ function records(key, fields) {
     .map((x, i) => ({ x, i }))
     .filter(
       ({ x }) =>
-        !(key === "lab" && x.labMeasure === true) &&
+        !(
+          key === "lab" &&
+          (x.labMeasure === true ||
+            x.labDocument === true ||
+            x.labPlan === true)
+        ) &&
         !(
           key === "stock" &&
           x.medId &&
@@ -1608,12 +1621,9 @@ function health() {
   );
 }
 function lab() {
-  plans()
-    .filter((p) => p.review)
-    .forEach((p) =>
-      note(p.m.name + " · " + p.m.reviewName + " — " + shortDate(p.review)),
-    );
+  renderLabPlan();
   renderLabTrends();
+  renderLabDocuments();
   el("h3", "Анализы и консультации");
   records("lab", [
     ["Дата", "date", today(), true],
@@ -1622,6 +1632,302 @@ function lab() {
     ["Единицы и референс", "text", ""],
     ["Источник / рекомендации", "textarea", ""],
   ]);
+}
+const labPlanFields = [
+  ["Анализы", "text", "", true],
+  ["Срок", "date", ""],
+  ["Последняя сдача", "date", ""],
+  ["Периодичность", "text", ""],
+  ["Источник / примечание", "textarea", ""],
+];
+function renderLabPlan() {
+  const panel = el("details");
+  el("summary", "План сдачи анализов", panel);
+  const planned = availableLabRows("labPlan");
+  const medication = plans().filter((p) => p.review);
+  if (medication.length) {
+    const next = medication.sort((a, b) => a.review.localeCompare(b.review))[0];
+    const upcoming = el(
+      "p",
+      next.m.name + " · " + next.m.reviewName + " — " + shortDate(next.review),
+    );
+    panel.before(upcoming);
+  }
+  btn("Добавить пункт плана", () => editLabPlan(), panel);
+  for (const p of medication) {
+    const item = el("article", undefined, panel);
+    el("strong", p.m.name + " · " + p.m.reviewName, item);
+    el(
+      "p",
+      shortDate(p.review) +
+        " · через " +
+        p.m.reviewDays +
+        " дней после первого приёма",
+      item,
+    );
+  }
+  for (const p of planned.sort((a, b) =>
+    (a["Срок"] || "9999").localeCompare(b["Срок"] || "9999"),
+  )) {
+    const item = el("article", undefined, panel);
+    el("strong", p["Анализы"], item);
+    el(
+      "p",
+      [
+        p["Срок"] ? "Ориентир — " + shortDate(p["Срок"]) : "",
+        p["Периодичность"],
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      item,
+    );
+    if (p["Последняя сдача"])
+      el(
+        "small",
+        "Последний результат — " + shortDate(p["Последняя сдача"]),
+        item,
+      );
+    if (p["Источник / примечание"]) el("p", p["Источник / примечание"], item);
+    btn("Изменить пункт плана", () => editLabPlan(p), item);
+  }
+}
+function editLabPlan(previous) {
+  dirty = true;
+  main.replaceChildren();
+  el(
+    "h2",
+    previous ? "Изменить пункт плана" : "Добавить пункт плана",
+  ).className = "screen-title";
+  focusScreen();
+  const f = el("form");
+  const inputs = labPlanFields.map(([name, type, value, required]) =>
+    field(f, name, type, previous?.[name] ?? value, required),
+  );
+  const b = el("button", "Сохранить пункт плана", f);
+  b.type = "submit";
+  b.className = "primary";
+  f.onsubmit = (event) => {
+    event.preventDefault();
+    const values = Object.fromEntries(
+      labPlanFields.map(([name], i) => [name, inputs[i].value.trim()]),
+    );
+    if (!values["Анализы"]) return;
+    commit(() =>
+      previous
+        ? Object.assign(previous, values)
+        : data.lab.push({ ...values, labPlan: true, Дата: today() }),
+    );
+  };
+  btn("Отмена", () => {
+    render();
+    focusScreen();
+  });
+}
+function availableLabRows(marker) {
+  const conflicts = new Set(rows.filter(blocked).map((r) => r.key));
+  return data.lab.filter(
+    (r) => r[marker] === true && !conflicts.has(keys.get(r)),
+  );
+}
+const labDocumentLinks = (doc) =>
+  doc["Связи"] ? doc["Связи"].split("\n") : [];
+function renderLabDocuments() {
+  const section = el("details");
+  const documents = availableLabRows("labDocument");
+  el("summary", "Бланки результатов · " + documents.length, section);
+  btn("Загрузить фото или PDF", () => labDocumentForm(), section).className =
+    "primary";
+  for (const doc of documents.sort((a, b) =>
+    b["Дата"].localeCompare(a["Дата"]),
+  )) {
+    btn(
+      shortDate(doc["Дата"]) + " · " + doc["Название"],
+      () => showLabDocument(doc),
+      section,
+    ).className = "doc-list-button";
+  }
+}
+function labDocumentForm(point) {
+  dirty = true;
+  main.replaceChildren();
+  el("h2", "Загрузить бланк результата").className = "screen-title";
+  focusScreen();
+  const f = el("form");
+  const date = field(
+    f,
+    "Дата анализа",
+    "date",
+    point?.["Дата"] ?? today(),
+    true,
+  );
+  const title = field(
+    f,
+    "Название обследования",
+    "text",
+    point?.["Показатель"] ?? "",
+    true,
+  );
+  const lab = field(f, "Лаборатория или организация", "text", "");
+  const input = field(f, "Фото или PDF", "file", "", true);
+  input.accept = "application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png";
+  el("small", "PDF, JPEG или PNG, до 12 МБ.", f);
+  const b = el("button", "Сохранить бланк", f);
+  b.type = "submit";
+  b.className = "primary";
+  f.onsubmit = async (event) => {
+    event.preventDefault();
+    const file = input.files[0];
+    if (!file || !title.value.trim()) return;
+    b.disabled = true;
+    try {
+      const extension = file.name.split(".").at(-1).toLowerCase();
+      const mime =
+        file.type ||
+        (extension === "jpeg" || extension === "jpg"
+          ? "image/jpeg"
+          : extension === "png"
+            ? "image/png"
+            : extension === "pdf"
+              ? "application/pdf"
+              : "");
+      check(Object.hasOwn(labMime, mime) && file.size <= labDocumentLimit);
+      const bytes = checkLabDocument(
+        new Uint8Array(await file.arrayBuffer()),
+        mime,
+      );
+      if (!f.isConnected) return;
+      const link = point ? keys.get(point) : "";
+      const value = {
+        labDocument: true,
+        Дата: date.value,
+        "Тип даты": "Дата анализа",
+        Название: title.value.trim(),
+        Организация: lab.value.trim(),
+        "Имя файла": file.name,
+        Связи: link ?? "",
+        fileMime: mime,
+        fileData: encodeLabDocument(bytes),
+      };
+      await commit(() => data.lab.push(value));
+    } catch {
+      alert("Не удалось прочитать бланк. Проверьте формат и размер файла.");
+    } finally {
+      b.disabled = false;
+    }
+  };
+  btn("Отмена", () => {
+    render();
+    focusScreen();
+  });
+}
+function labDialog(title) {
+  const dialog = el("dialog", undefined, main);
+  dialog.className = "lab-document";
+  const h = el("h3", title, dialog);
+  h.id = "lab-document-heading";
+  dialog.setAttribute("aria-labelledby", h.id);
+  btn("Закрыть", () => dialog.close(), dialog);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  dialog.showModal();
+  return dialog;
+}
+function showLabDocument(doc) {
+  const dialog = labDialog(doc["Название"]);
+  el(
+    "p",
+    [
+      shortDate(doc["Дата"]),
+      doc["Тип даты"],
+      doc["Организация"] || "Организация не указана",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    dialog,
+  );
+  if (doc.fileMime.startsWith("image/")) {
+    const image = el("img", undefined, dialog);
+    image.alt = "Бланк результата";
+    image.src = "data:" + doc.fileMime + ";base64," + doc.fileData;
+  }
+  const url = URL.createObjectURL(
+    new Blob([labDocumentBytes(doc)], { type: doc.fileMime }),
+  );
+  labObjectUrls.add(url);
+  const open = el(
+    "a",
+    doc.fileMime === "application/pdf" ? "Открыть PDF" : "Открыть фото",
+    dialog,
+  );
+  open.href = url;
+  open.target = "_blank";
+  open.rel = "noopener noreferrer";
+  const save = el("a", "Скачать файл", dialog);
+  save.href = url;
+  save.download = doc["Имя файла"];
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+    labObjectUrls.delete(url);
+  }, 300000);
+}
+function showLabSources(point, documents) {
+  if (documents.length === 1) {
+    showLabDocument(documents[0]);
+    return;
+  }
+  const dialog = labDialog(
+    point["Показатель"] + " · " + shortDate(point["Дата"]),
+  );
+  if (!documents.length)
+    el("p", "Бланк к этой точке ещё не прикреплён.", dialog);
+  for (const doc of documents)
+    btn(
+      doc["Название"],
+      () => {
+        dialog.close();
+        showLabDocument(doc);
+      },
+      dialog,
+    );
+  btn(
+    "Загрузить фото или PDF",
+    () => {
+      dialog.close();
+      labDocumentForm(point);
+    },
+    dialog,
+  );
+  const existing = availableLabRows("labDocument").filter(
+    (doc) => !documents.includes(doc),
+  );
+  if (existing.length) {
+    const label = el("label", "Выбрать ранее загруженный бланк", dialog);
+    const select = el("select", undefined, label);
+    el("option", "Выберите бланк", select).value = "";
+    existing.forEach(
+      (doc, i) =>
+        (el(
+          "option",
+          shortDate(doc["Дата"]) + " · " + doc["Название"],
+          select,
+        ).value = String(i)),
+    );
+    btn(
+      "Связать с точкой",
+      () => {
+        if (select.value === "") return;
+        const doc = existing[Number(select.value)];
+        const key = keys.get(point);
+        if (!doc || !key) return;
+        dialog.close();
+        commit(() => {
+          doc["Связи"] = [...new Set([...labDocumentLinks(doc), key])].join(
+            "\n",
+          );
+        });
+      },
+      dialog,
+    );
+  }
 }
 const labFields = [
   ["Дата", "date", "", true],
@@ -1695,6 +2001,14 @@ function renderLabTrends() {
   const all = data.lab.filter((r) => r.labMeasure === true);
   const disputed = new Set(rows.filter(blocked).map((r) => r.key));
   const series = new Map();
+  const docsByPoint = new Map();
+  for (const document of availableLabRows("labDocument"))
+    for (const key of labDocumentLinks(document)) {
+      if (!docsByPoint.has(key)) docsByPoint.set(key, []);
+      docsByPoint.get(key).push(document);
+    }
+  const openSource = (point) =>
+    showLabSources(point, docsByPoint.get(keys.get(point)) ?? []);
   for (const r of all) {
     if (disputed.has(keys.get(r))) continue;
     const key = labSeriesKey(r);
@@ -1738,6 +2052,7 @@ function renderLabTrends() {
   chart.width = 600;
   chart.height = 240;
   chart.setAttribute("aria-hidden", "true");
+  chart.className = "chart-drilldown";
   const summary = el("p", undefined, panel);
   summary.setAttribute("aria-live", "polite");
   const details = el("details", undefined, panel);
@@ -1770,6 +2085,7 @@ function renderLabTrends() {
       const item = el("li", undefined, list);
       el("strong", format(r), item);
       if (r["Источник / примечание"]) el("p", r["Источник / примечание"], item);
+      btn("Источник результата", () => openSource(r), item);
       btn("Изменить результат", () => editLabResult(r, true), item);
       btn(
         "Удалить результат",
@@ -1790,12 +2106,13 @@ function renderLabTrends() {
       0,
     );
     show(points[index]);
+    return points[index];
   }
   select.onchange = update;
   chart.addEventListener("pointermove", (event) => {
     if (event.pointerType !== "touch") choosePoint(event);
   });
-  chart.addEventListener("click", choosePoint);
+  chart.addEventListener("click", (event) => openSource(choosePoint(event)));
   chart.addEventListener("pointerleave", () => show(points.at(-1)));
   update();
 }
@@ -2090,6 +2407,10 @@ function exports() {
             k + "-" + today() + ".csv",
             csv(
               Object.values(data[k]).map((x) => {
+                if (k === "lab" && x.labDocument === true) {
+                  const { fileData, ...metadata } = x;
+                  return metadata;
+                }
                 if (k !== "stock" || !x.medId) return x;
                 const p = plans().find((p) => p.pack === x);
                 return {

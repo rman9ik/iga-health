@@ -39,6 +39,43 @@ export async function sha(v) {
   );
 }
 export const jpeg = "data:image/jpeg;base64,";
+export const labDocumentLimit = 12 * 1024 * 1024;
+export const labMime = Object.freeze({
+  "application/pdf": "pdf",
+  "image/jpeg": "jpg",
+  "image/png": "png",
+});
+export function encodeLabDocument(buf) {
+  let str = "";
+  for (let i = 0; i < buf.length; i += 16384)
+    str += String.fromCharCode(...buf.subarray(i, i + 16384));
+  return btoa(str);
+}
+export function checkLabDocument(buf, mime) {
+  const signatures = {
+    pdf: [37, 80, 68, 70, 45],
+    jpg: [255, 216, 255],
+    png: [137, 80, 78, 71, 13, 10, 26, 10],
+  };
+  const extension = labMime[mime];
+  check(
+    Object.hasOwn(labMime, mime) &&
+      buf.length <= labDocumentLimit &&
+      signatures[extension].every((byte, index) => buf[index] === byte),
+  );
+  return buf;
+}
+export function labDocumentBytes(value) {
+  const data = value.fileData;
+  check(
+    typeof data === "string" &&
+      data.length <= 4 * Math.ceil(labDocumentLimit / 3),
+  );
+  return checkLabDocument(
+    Uint8Array.from(atob(data), (c) => c.charCodeAt(0)),
+    value.fileMime,
+  );
+}
 export function bytes(image) {
   check(
     typeof image === "string" &&
@@ -150,7 +187,11 @@ export function validate(key, value) {
     check(
       k.length < 180 && !["__proto__", "constructor", "prototype"].includes(k),
     );
-    if (kind === "photo" && k === "image") continue;
+    if (
+      (kind === "photo" && k === "image") ||
+      (kind === "lab" && value.labDocument === true && k === "fileData")
+    )
+      continue;
     if (kind === "meds" && k === "days") continue;
     check(
       (typeof v === "string" && v.length <= 32000 && !v.includes("\0")) ||
@@ -201,6 +242,41 @@ export function validate(key, value) {
     bytes(value.image);
   } else {
     check(validDay(value["Дата"]));
+    if (kind === "lab" && value.labDocument === true) {
+      check(
+        value.labMeasure !== true &&
+          value.labPlan !== true &&
+          strings(
+            "Название",
+            "Организация",
+            "Имя файла",
+            "Тип даты",
+            "Связи",
+            "fileMime",
+          ) &&
+          value["Название"].trim() &&
+          value["Имя файла"].trim() &&
+          !Object.hasOwn(value, "digest") &&
+          (!value["Связи"] ||
+            value["Связи"]
+              .split("\n")
+              .every((k) => /^lab:[A-Za-z0-9_-]{1,128}$/.test(k))),
+      );
+      labDocumentBytes(value);
+    }
+    if (kind === "lab" && value.labPlan === true) {
+      check(
+        value.labMeasure !== true &&
+          strings(
+            "Анализы",
+            "Периодичность",
+            "Срок",
+            "Источник / примечание",
+          ) &&
+          value["Анализы"].trim() &&
+          (!value["Срок"] || validDay(value["Срок"])),
+      );
+    }
     if (kind === "lab" && value.labMeasure === true) {
       const low = value["Значение"];
       const high = value["Верхняя граница"];
@@ -229,6 +305,7 @@ export function validate(key, value) {
   }
   const meta = { ...value };
   if (kind === "photo") delete meta.image;
+  if (kind === "lab" && value.labDocument === true) delete meta.fileData;
   check(new TextEncoder().encode(JSON.stringify(meta)).length <= 100000);
 }
 export function change(row, key, value) {

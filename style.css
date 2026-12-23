@@ -659,6 +659,36 @@ main form {
   height: auto;
   color: var(--muted);
 }
+.lab-trends canvas.chart-drilldown {
+  cursor: pointer;
+}
+.lab-document {
+  width: min(540px, calc(100% - 24px));
+  max-height: 85dvh;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--card);
+  color: var(--ink);
+  padding: 16px;
+}
+.lab-document::backdrop {
+  background: #0007;
+}
+.lab-document a {
+  display: inline-block;
+  margin: 8px 12px 8px 0;
+  color: var(--accent);
+}
+.lab-document img {
+  display: block;
+  max-width: 100%;
+  max-height: 48dvh;
+  object-fit: contain;
+}
+button.doc-list-button {
+  display: block;
+  text-align: left;
+}
 .lab-trends details ul {
   padding-inline-start: 20px;
 }

@@ -92,6 +92,10 @@ export async function preview(rows, files, owner) {
     if (!v || kind === "logs") return "";
     if (kind === "lab" && v.labMeasure === true)
       return stable([kind, v["Дата"], v["Показатель"], v["Единица"]]);
+    if (kind === "lab" && v.labDocument === true)
+      return stable(["labDocument", v["Дата"], v["Название"], v["Имя файла"]]);
+    if (kind === "lab" && v.labPlan === true)
+      return stable(["labPlan", v["Анализы"], v["Срок"]]);
     return stable([
       kind,
       v["Дата"] ?? v.date,
@@ -190,6 +194,8 @@ const medLabels = {
   id: "Идентификатор",
 };
 export function describeField(kind, k, v) {
+  if (kind === "lab" && k === "fileData")
+    return ["Документ", v ? "Файл вложен" : ""];
   if (kind !== "meds") return [k, v];
   if (k === "tracking" && v === "daily-unit") v = "По одной таблетке в день";
   if (k === "days" && Array.isArray(v))
