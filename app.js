@@ -37,6 +37,7 @@ let db,
   page = 0,
   wellnessPeriod = "day",
   wellnessDetails = [],
+  labMetric = "",
   day = today(),
   calendarDay = day,
   busy = false,
@@ -296,6 +297,7 @@ setInterval(() => {
 }, 45000);
 let epoch = 0;
 function lock() {
+  labMetric = "";
   epoch++;
   clearTimeout(timer);
   db?.close();
@@ -1527,6 +1529,7 @@ function records(key, fields) {
     .map((x, i) => ({ x, i }))
     .filter(
       ({ x }) =>
+        !(key === "lab" && x.labMeasure === true) &&
         !(
           key === "stock" &&
           x.medId &&
@@ -1610,7 +1613,8 @@ function lab() {
     .forEach((p) =>
       note(p.m.name + " · " + p.m.reviewName + " — " + shortDate(p.review)),
     );
-  note("Записывайте обследования и рекомендации врача.");
+  renderLabTrends();
+  el("h3", "Анализы и консультации");
   records("lab", [
     ["Дата", "date", today(), true],
     ["Обследование / врач", "text", "", true],
@@ -1618,6 +1622,252 @@ function lab() {
     ["Единицы и референс", "text", ""],
     ["Источник / рекомендации", "textarea", ""],
   ]);
+}
+const labFields = [
+  ["Дата", "date", "", true],
+  ["Показатель", "text", "", true],
+  ["Значение", "number", "", true],
+  ["Верхняя граница", "number", ""],
+  ["Единица", "text", ""],
+  ["Группа", "text", ""],
+  ["Источник / примечание", "text", ""],
+];
+function editLabResult(template, editing = false) {
+  dirty = true;
+  main.replaceChildren();
+  el(
+    "h2",
+    editing ? "Изменить результат" : "Добавить результат анализа",
+  ).className = "screen-title";
+  focusScreen();
+  const f = el("form");
+  const inputs = labFields.map(([name, type, empty, required]) =>
+    field(
+      f,
+      name,
+      type,
+      template?.[name] ?? (name === "Дата" ? today() : empty),
+      required,
+    ),
+  );
+  el(
+    "small",
+    "Если в бланке указан диапазон, введите нижнее число в «Значение», верхнее — в «Верхняя граница».",
+    f,
+  );
+  const save = el("button", "Сохранить результат", f);
+  save.className = "primary";
+  save.type = "submit";
+  f.onsubmit = (event) => {
+    event.preventDefault();
+    const result = Object.fromEntries(
+      labFields.map(([name], i) => [name, inputs[i].value.trim()]),
+    );
+    for (const name of ["Значение", "Верхняя граница"])
+      if (result[name] && Number.isFinite(Number(result[name])))
+        result[name] = String(Number(result[name]));
+    if (
+      !result["Показатель"] ||
+      !result["Значение"] ||
+      (result["Верхняя граница"] &&
+        Number(result["Верхняя граница"]) < Number(result["Значение"]))
+    ) {
+      alert("Проверьте название показателя и порядок границ диапазона.");
+      return;
+    }
+    result.labMeasure = true;
+    labMetric = labSeriesKey(result);
+    commit(() =>
+      editing ? Object.assign(template, result) : data.lab.push(result),
+    );
+  };
+  btn("Отмена", () => {
+    render();
+    focusScreen();
+  });
+}
+const labSeriesKey = (r) => JSON.stringify([r["Показатель"], r["Единица"]]);
+const labNumber = new Intl.NumberFormat("ru", { maximumFractionDigits: 6 });
+function renderLabTrends() {
+  const panel = el("section");
+  panel.className = "lab-trends";
+  el("h3", "Динамика показателей", panel);
+  const all = data.lab.filter((r) => r.labMeasure === true);
+  const disputed = new Set(rows.filter(blocked).map((r) => r.key));
+  const series = new Map();
+  for (const r of all) {
+    if (disputed.has(keys.get(r))) continue;
+    const key = labSeriesKey(r);
+    if (!series.has(key)) series.set(key, []);
+    series.get(key).push(r);
+  }
+  if (
+    all.length >
+    [...series.values()].reduce((n, entries) => n + entries.length, 0)
+  )
+    el(
+      "p",
+      "Результаты с конфликтами доступны для сверки в разделе «Облако».",
+      panel,
+    );
+  let template;
+  btn("Добавить результат", () => editLabResult(template), panel);
+  if (!series.size) {
+    el("p", "Нет числовых результатов для графика.", panel);
+    return;
+  }
+  const label = el("label", "Показатель", panel);
+  const select = el("select", undefined, label);
+  const groups = new Map();
+  for (const [key, entries] of series) {
+    const first = entries[0];
+    const group = first["Группа"] || "Другие показатели";
+    if (!groups.has(group)) {
+      const options = el("optgroup", undefined, select);
+      options.label = group;
+      groups.set(group, options);
+    }
+    el(
+      "option",
+      first["Показатель"] + (first["Единица"] ? " · " + first["Единица"] : ""),
+      groups.get(group),
+    ).value = key;
+  }
+  if (series.has(labMetric)) select.value = labMetric;
+  const chart = el("canvas", undefined, panel);
+  chart.width = 600;
+  chart.height = 240;
+  chart.setAttribute("aria-hidden", "true");
+  const summary = el("p", undefined, panel);
+  summary.setAttribute("aria-live", "polite");
+  const details = el("details", undefined, panel);
+  el("summary", "Точные значения и источники", details);
+  const list = el("ul", undefined, details);
+  let points, positions;
+  const format = (r) =>
+    shortDate(r["Дата"]) +
+    " · " +
+    r["Значение"].replace(".", ",") +
+    (r["Верхняя граница"] ? "–" + r["Верхняя граница"].replace(".", ",") : "") +
+    (r["Единица"] ? " " + r["Единица"] : "");
+  function show(point) {
+    const value = format(point);
+    if (summary.textContent !== value) summary.textContent = value;
+  }
+  function update() {
+    labMetric = select.value;
+    points = [...series.get(labMetric)].sort((a, b) =>
+      a["Дата"].localeCompare(b["Дата"]),
+    );
+    const latest = points.at(-1);
+    template = Object.fromEntries(
+      ["Показатель", "Группа", "Единица"].map((name) => [name, latest[name]]),
+    );
+    positions = drawLabTrends(chart, points);
+    show(latest);
+    list.replaceChildren();
+    for (const r of [...points].reverse()) {
+      const item = el("li", undefined, list);
+      el("strong", format(r), item);
+      if (r["Источник / примечание"]) el("p", r["Источник / примечание"], item);
+      btn("Изменить результат", () => editLabResult(r, true), item);
+      btn(
+        "Удалить результат",
+        () => {
+          if (confirm("Удалить этот результат?"))
+            commit(() => data.lab.splice(data.lab.indexOf(r), 1));
+        },
+        item,
+      );
+    }
+  }
+  function choosePoint(event) {
+    const rect = chart.getBoundingClientRect();
+    const x = ((event.clientX - rect.left) * chart.width) / rect.width;
+    const index = positions.reduce(
+      (best, next, i) =>
+        Math.abs(next - x) < Math.abs(positions[best] - x) ? i : best,
+      0,
+    );
+    show(points[index]);
+  }
+  select.onchange = update;
+  chart.addEventListener("pointermove", (event) => {
+    if (event.pointerType !== "touch") choosePoint(event);
+  });
+  chart.addEventListener("click", choosePoint);
+  chart.addEventListener("pointerleave", () => show(points.at(-1)));
+  update();
+}
+function drawLabTrends(canvas, records) {
+  const points = records.map((r) => ({
+    time: Date.parse(r["Дата"] + "T12:00:00Z"),
+    low: Number(r["Значение"]),
+    high: Number(r["Верхняя граница"] || r["Значение"]),
+  }));
+  const start = points[0].time,
+    end = points.at(-1).time;
+  const positions = points.map((p) =>
+    start === end ? 324 : 76 + ((p.time - start) / (end - start)) * 492,
+  );
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return positions;
+  const min = Math.min(...points.map((p) => p.low));
+  const max = Math.max(...points.map((p) => p.high));
+  const pad = (max - min) * 0.12 || Math.max(0.001, Math.abs(max) * 0.06);
+  const y = (value) =>
+    184 - ((value - min + pad) / (max - min + 2 * pad)) * 160;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const colors = getComputedStyle(canvas);
+  ctx.font = "22px system-ui";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  ctx.fillStyle = colors.color;
+  ctx.strokeStyle = colors.color;
+  for (const value of new Set([min, (min + max) / 2, max])) {
+    ctx.fillText(labNumber.format(value), 0, y(value), 68);
+    ctx.globalAlpha = 0.25;
+    ctx.beginPath();
+    ctx.moveTo(76, y(value));
+    ctx.lineTo(568, y(value));
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  ctx.fillText(shortDate(records[0]["Дата"]), start === end ? 250 : 76, 215);
+  if (start !== end) {
+    ctx.textAlign = "right";
+    ctx.fillText(shortDate(records.at(-1)["Дата"]), 592, 215);
+  }
+  ctx.fillStyle = ctx.strokeStyle =
+    colors.getPropertyValue("--accent").trim() || colors.color;
+  ctx.lineWidth = 3;
+  if (
+    points.every((p) => p.low === p.high) &&
+    new Set(points.map((p) => p.time)).size === points.length
+  ) {
+    ctx.beginPath();
+    points.forEach((p, i) =>
+      i
+        ? ctx.lineTo(positions[i], y(p.low))
+        : ctx.moveTo(positions[i], y(p.low)),
+    );
+    ctx.stroke();
+  }
+  points.forEach((p, i) => {
+    const x = positions[i];
+    if (p.low !== p.high) {
+      ctx.beginPath();
+      ctx.moveTo(x, y(p.low));
+      ctx.lineTo(x, y(p.high));
+      ctx.stroke();
+    }
+    for (const value of new Set([p.low, p.high])) {
+      ctx.beginPath();
+      ctx.arc(x, y(value), 5, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+  });
+  return positions;
 }
 function stock() {
   plans().forEach((p) => planCard(p, "stock"));

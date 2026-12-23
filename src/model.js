@@ -201,6 +201,21 @@ export function validate(key, value) {
     bytes(value.image);
   } else {
     check(validDay(value["Дата"]));
+    if (kind === "lab" && value.labMeasure === true) {
+      const low = value["Значение"];
+      const high = value["Верхняя граница"];
+      const numeric = (v) =>
+        typeof v === "string" &&
+        /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(v) &&
+        Number.isFinite(Number(v)) &&
+        Math.abs(Number(v)) <= 1e12;
+      check(
+        strings("Показатель", "Единица", "Группа", "Источник / примечание") &&
+          value["Показатель"].trim().length > 0 &&
+          numeric(low) &&
+          (high === "" || (numeric(high) && Number(high) >= Number(low))),
+      );
+    }
     if (kind === "stock" && value.medId !== undefined) {
       const count = Number(value["Остаток (шт.)"]);
       check(

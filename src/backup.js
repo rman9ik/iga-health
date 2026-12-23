@@ -90,6 +90,8 @@ export async function preview(rows, files, owner) {
   function hint(key, v) {
     const kind = key.split(":")[0];
     if (!v || kind === "logs") return "";
+    if (kind === "lab" && v.labMeasure === true)
+      return stable([kind, v["Дата"], v["Показатель"], v["Единица"]]);
     return stable([
       kind,
       v["Дата"] ?? v.date,

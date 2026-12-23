@@ -649,3 +649,23 @@ article p {
 main form {
   max-width: 580px;
 }
+.lab-trends h3 {
+  margin: 0 0 8px;
+}
+.lab-trends canvas {
+  display: block;
+  width: 100%;
+  max-width: 650px;
+  height: auto;
+  color: var(--muted);
+}
+.lab-trends details ul {
+  padding-inline-start: 20px;
+}
+.lab-trends details li {
+  padding-block: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.lab-trends details li:last-child {
+  border-bottom: 0;
+}
