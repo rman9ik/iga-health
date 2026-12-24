@@ -1162,6 +1162,62 @@ function render() {
   })[tab]();
 }
 const shortDate = (d) => d.split("-").reverse().join(".");
+function prescriptionSources(card, group) {
+  const links = availableLabRows("therapySource").filter(
+    (row) =>
+      typeof row.medIds === "string" &&
+      group.some(
+        (m) =>
+          row.medIds.split("\n").includes(m.id) &&
+          m.name.trim().toLowerCase() === row.title?.toLowerCase?.(),
+      ),
+  );
+  for (const link of links) {
+    const block = el("div", undefined, card);
+    block.className = "prescription-source";
+    el("strong", "Основание назначения", block);
+    el("p", link.origin, block);
+    if (link.update) el("p", link.update, block);
+    if (link.comment) el("p", link.comment, block).className = "note";
+    for (const key of String(link.sources || "")
+      .split("\n")
+      .filter(Boolean)) {
+      const source = data.lab.find((x) => keys.get(x) === key);
+      if (!source || rows.some((r) => r.key === key && blocked(r))) {
+        el("small", "Источник недоступен. Проверьте синхронизацию.", block);
+        continue;
+      }
+      if (source.labDocument) {
+        btn(
+          "Открыть · " + source["Название"],
+          () => showLabDocument(source),
+          block,
+        );
+      } else if (source["Обследование / врач"]) {
+        const title = source["Обследование / врач"];
+        btn(
+          "Открыть запись · " + shortDate(source["Дата"]) + " · " + title,
+          () => {
+            const dialog = labDialog(title);
+            el(
+              "small",
+              shortDate(source["Дата"]) +
+                " · Запись дневника на дату консультации",
+              dialog,
+            );
+            for (const field of [
+              "Результат / статус",
+              "Источник / рекомендации",
+            ])
+              if (source[field])
+                el("p", source[field], dialog).style.whiteSpace = "pre-wrap";
+          },
+          block,
+        );
+      }
+    }
+  }
+}
 function therapyPlan() {
   const date = today();
   const disputed = new Set(rows.filter(blocked).map((r) => r.key));
@@ -1193,6 +1249,7 @@ function therapyPlan() {
     card.open = groups.size === 1;
     const summary = el("summary", undefined, card);
     el("strong", group[0].name, summary);
+    prescriptionSources(card, group);
     for (const m of group) {
       const days = [...new Set(m.days)];
       const freq =
@@ -1587,6 +1644,12 @@ function editMed(m) {
   if (m.tracking === "daily-unit") {
     for (const box of checks) box.disabled = true;
     startDate.disabled = endDate.disabled = true;
+    if (m.endDate) {
+      const clearEnd = field(f, "Убрать дату окончания курса", "checkbox");
+      clearEnd.onchange = () => {
+        endDate.value = clearEnd.checked ? "" : m.endDate;
+      };
+    }
     en.disabled = !m.startDate;
     el(
       "p",
@@ -1634,6 +1697,8 @@ function records(key, fields) {
           key === "lab" &&
           (x.labMeasure === true ||
             x.labReference === true ||
+            x.therapySource === true ||
+            x.therapyNote === true ||
             x.labDocument === true ||
             x.labPlan === true)
         ) &&
@@ -1827,7 +1892,9 @@ const labDocumentLinks = (doc) =>
   doc["Связи"] ? doc["Связи"].split("\n") : [];
 function renderLabDocuments() {
   const section = el("details");
-  const documents = availableLabRows("labDocument");
+  const documents = availableLabRows("labDocument").filter(
+    (doc) => !doc.therapyDocument,
+  );
   el("summary", "Бланки результатов · " + documents.length, section);
   btn("Загрузить фото или PDF", () => labDocumentForm(), section).className =
     "primary";

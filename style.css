@@ -771,3 +771,19 @@ button.doc-list-button {
   border: 0;
   box-shadow: none;
 }
+.prescription-source {
+  border-block: 1px solid var(--line);
+  padding: 12px 0;
+  margin: 12px 0;
+}
+.prescription-source button {
+  display: block;
+  width: 100%;
+  margin: 6px 0;
+  text-align: left;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.lab-document p {
+  overflow-wrap: anywhere;
+}
