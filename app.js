@@ -1540,6 +1540,7 @@ function records(key, fields) {
         !(
           key === "lab" &&
           (x.labMeasure === true ||
+            x.labReference === true ||
             x.labDocument === true ||
             x.labPlan === true)
         ) &&
@@ -1929,11 +1930,51 @@ function showLabSources(point, documents) {
     );
   }
 }
+function referenceFor(r, documents, catalog) {
+  if (r["Норма от"] || r["Норма до"]) {
+    return [
+      r["Норма от"] ? Number(r["Норма от"]) : null,
+      r["Норма до"] ? Number(r["Норма до"]) : null,
+      r.strictUpper === true,
+    ];
+  }
+  const matches = documents
+    .map((doc) =>
+      catalog.get(JSON.stringify([keys.get(doc), labSeriesKey(r), r["Дата"]])),
+    )
+    .filter(Boolean);
+  return matches.length &&
+    matches.every((x) => JSON.stringify(x) === JSON.stringify(matches[0]))
+    ? matches[0]
+    : null;
+}
+function labStatus(r, ref) {
+  if (!ref) return "Без нормы";
+  const [lo, hi, strict] = ref;
+  return (lo !== null && Number(r["Значение"]) < lo) ||
+    (hi !== null &&
+      (strict
+        ? Number(r["Верхняя граница"] || r["Значение"]) >= hi
+        : Number(r["Верхняя граница"] || r["Значение"]) > hi))
+    ? "Отклонения"
+    : "В норме";
+}
+function referenceText(ref) {
+  if (!ref) return "Норма не указана";
+  const [lo, hi, strict] = ref;
+  return (
+    "Норма " +
+    (lo === null ? "" : "от " + labNumber.format(lo) + " ") +
+    (hi === null ? "" : (strict ? "< " : "до ") + labNumber.format(hi))
+  );
+}
 const labFields = [
   ["Дата", "date", "", true],
   ["Показатель", "text", "", true],
   ["Значение", "number", "", true],
   ["Верхняя граница", "number", ""],
+  ["Норма от", "number", ""],
+  ["Норма до", "number", ""],
   ["Единица", "text", ""],
   ["Группа", "text", ""],
   ["Источник / примечание", "text", ""],
@@ -1961,6 +2002,13 @@ function editLabResult(template, editing = false) {
     "Если в бланке указан диапазон, введите нижнее число в «Значение», верхнее — в «Верхняя граница».",
     f,
   );
+  el(
+    "small",
+    "Норму укажите по этому бланку в тех же единицах. Можно заполнить только одну границу. Пустые поля используют доступный диапазон из источника.",
+    f,
+  );
+  const strict = field(f, "Верхний предел нормы строгий (<)", "checkbox");
+  strict.checked = template?.strictUpper === true;
   const save = el("button", "Сохранить результат", f);
   save.className = "primary";
   save.type = "submit";
@@ -1981,6 +2029,18 @@ function editLabResult(template, editing = false) {
       alert("Проверьте название показателя и порядок границ диапазона.");
       return;
     }
+    if (
+      (strict.checked && !result["Норма до"]) ||
+      (result["Норма от"] &&
+        result["Норма до"] &&
+        Number(result["Норма от"]) >= Number(result["Норма до"]))
+    ) {
+      alert(
+        "Проверьте границы нормы. Верхний предел должен быть больше нижнего.",
+      );
+      return;
+    }
+    result.strictUpper = strict.checked;
     result.labMeasure = true;
     labMetric = labSeriesKey(result);
     commit(() =>
@@ -2030,24 +2090,95 @@ function renderLabTrends() {
     el("p", "Нет числовых результатов для графика.", panel);
     return;
   }
+  const catalog = new Map();
+  for (const pack of availableLabRows("labReference")) {
+    try {
+      for (const [doc, key, date, lo, hi, strict] of JSON.parse(pack.ranges)) {
+        if (
+          [lo, hi].every((v) => v === null || Number.isFinite(v)) &&
+          (lo !== null || hi !== null) &&
+          (lo === null || hi === null || lo < hi)
+        )
+          catalog.set(JSON.stringify([doc, key, date]), [
+            lo,
+            hi,
+            strict === true,
+          ]);
+      }
+    } catch {
+      continue;
+    }
+  }
+  const refs = new Map();
+  for (const entries of series.values()) {
+    entries.sort((a, b) => a["Дата"].localeCompare(b["Дата"]));
+    for (const r of entries)
+      refs.set(r, referenceFor(r, docsByPoint.get(keys.get(r)) || [], catalog));
+  }
+  const search = field(panel, "Поиск показателя", "search");
+  search.placeholder = "Название, группа или единица";
+  const filters = el("div", undefined, panel);
+  filters.className = "lab-filters";
+  const count = el("small", undefined, panel);
+  count.setAttribute("aria-live", "polite");
+  let mode = "Все";
+  const tabs = ["Все", "В норме", "Отклонения", "Без нормы"].map((name) => {
+    const button = btn(
+      name,
+      () => {
+        mode = name;
+        refresh();
+      },
+      filters,
+    );
+    return { name, button };
+  });
   const label = el("label", "Показатель", panel);
   const select = el("select", undefined, label);
-  const groups = new Map();
-  for (const [key, entries] of series) {
-    const first = entries[0];
-    const group = first["Группа"] || "Другие показатели";
-    if (!groups.has(group)) {
-      const options = el("optgroup", undefined, select);
-      options.label = group;
-      groups.set(group, options);
+  const normalize = (x) => x.toLowerCase().replaceAll("ё", "е").trim();
+  function refresh() {
+    const words = [normalize(search.value)];
+    const counts = new Map(tabs.map((t) => [t.name, 0]));
+    select.replaceChildren();
+    const groups = new Map();
+    for (const [key, entries] of series) {
+      const r = entries.at(-1),
+        group = r["Группа"] || "Другие показатели";
+      const title =
+        r["Показатель"] + (r["Единица"] ? " · " + r["Единица"] : "");
+      const hay = normalize(title + " " + group);
+      if (!words.every((w) => hay.includes(w))) continue;
+      const status = labStatus(r, refs.get(r));
+      counts.set("Все", counts.get("Все") + 1);
+      counts.set(status, counts.get(status) + 1);
+      if (mode !== "Все" && status !== mode) continue;
+      if (!groups.has(group)) {
+        const g = el("optgroup", undefined, select);
+        g.label = group;
+        groups.set(group, g);
+      }
+      el("option", title, groups.get(group)).value = key;
     }
-    el(
-      "option",
-      first["Показатель"] + (first["Единица"] ? " · " + first["Единица"] : ""),
-      groups.get(group),
-    ).value = key;
+    for (const { name, button } of tabs) {
+      button.textContent = name + " · " + counts.get(name);
+      button.setAttribute("aria-pressed", String(mode === name));
+    }
+    const empty = !select.options.length;
+    count.textContent = empty
+      ? "Ничего не найдено. Измените запрос или фильтр."
+      : "По последнему результату каждого показателя";
+    for (const elem of [label, chart, summary, details, legend])
+      elem.hidden = empty;
+    if (empty) {
+      template = undefined;
+      return;
+    }
+    if ([...select.options].some((o) => o.value === labMetric))
+      select.value = labMetric;
+    update();
   }
-  if (series.has(labMetric)) select.value = labMetric;
+  const legend = el("small", undefined, panel);
+  legend.className = "lab-legend";
   const chart = el("canvas", undefined, panel);
   chart.width = 600;
   chart.height = 240;
@@ -2066,7 +2197,12 @@ function renderLabTrends() {
     (r["Верхняя граница"] ? "–" + r["Верхняя граница"].replace(".", ",") : "") +
     (r["Единица"] ? " " + r["Единица"] : "");
   function show(point) {
-    const value = format(point);
+    const ref = refs.get(point);
+    const value =
+      format(point) +
+      " · " +
+      (ref ? labStatus(point, ref) + " · " : "") +
+      referenceText(ref);
     if (summary.textContent !== value) summary.textContent = value;
   }
   function update() {
@@ -2078,12 +2214,15 @@ function renderLabTrends() {
     template = Object.fromEntries(
       ["Показатель", "Группа", "Единица"].map((name) => [name, latest[name]]),
     );
-    positions = drawLabTrends(chart, points);
+    legend.textContent = points.some((p) => refs.get(p))
+      ? "┄┄ Границы нормы по датам · оранжевые точки вне нормы"
+      : "Нет границ нормы. Введите их через «Изменить результат».";
+    positions = drawLabTrends(chart, points, refs);
     show(latest);
     list.replaceChildren();
     for (const r of [...points].reverse()) {
       const item = el("li", undefined, list);
-      el("strong", format(r), item);
+      el("strong", format(r) + " · " + referenceText(refs.get(r)), item);
       if (r["Источник / примечание"]) el("p", r["Источник / примечание"], item);
       btn("Источник результата", () => openSource(r), item);
       btn("Изменить результат", () => editLabResult(r, true), item);
@@ -2114,9 +2253,10 @@ function renderLabTrends() {
   });
   chart.addEventListener("click", (event) => openSource(choosePoint(event)));
   chart.addEventListener("pointerleave", () => show(points.at(-1)));
-  update();
+  search.oninput = refresh;
+  refresh();
 }
-function drawLabTrends(canvas, records) {
+function drawLabTrends(canvas, records, refs) {
   const points = records.map((r) => ({
     time: Date.parse(r["Дата"] + "T12:00:00Z"),
     low: Number(r["Значение"]),
@@ -2129,8 +2269,11 @@ function drawLabTrends(canvas, records) {
   );
   const ctx = canvas.getContext("2d");
   if (!ctx) return positions;
-  const min = Math.min(...points.map((p) => p.low));
-  const max = Math.max(...points.map((p) => p.high));
+  const bounds = records
+    .flatMap((r) => refs.get(r)?.slice(0, 2) ?? [])
+    .filter(Number.isFinite);
+  const min = Math.min(...bounds, ...points.map((p) => p.low));
+  const max = Math.max(...bounds, ...points.map((p) => p.high));
   const pad = (max - min) * 0.12 || Math.max(0.001, Math.abs(max) * 0.06);
   const y = (value) =>
     184 - ((value - min + pad) / (max - min + 2 * pad)) * 160;
@@ -2150,6 +2293,31 @@ function drawLabTrends(canvas, records) {
     ctx.stroke();
     ctx.globalAlpha = 1;
   }
+  ctx.save();
+  ctx.strokeStyle = ctx.fillStyle = colors
+    .getPropertyValue("--lab-normal")
+    .trim();
+  ctx.setLineDash([9, 6]);
+  ctx.lineWidth = 2.5;
+  records.forEach((r, i) => {
+    const ref = refs.get(r);
+    if (!ref) return;
+    const [lo, hi] = ref,
+      x = positions[i];
+    const left = i ? (positions[i - 1] + x) / 2 : 76,
+      right = i === records.length - 1 ? 568 : (positions[i + 1] + x) / 2;
+    ctx.globalAlpha = 0.09;
+    ctx.fillRect(left, y(hi ?? max), right - left, y(lo ?? min) - y(hi ?? max));
+    ctx.globalAlpha = 1;
+    for (const v of [lo, hi])
+      if (v !== null) {
+        ctx.beginPath();
+        ctx.moveTo(left, y(v));
+        ctx.lineTo(right, y(v));
+        ctx.stroke();
+      }
+  });
+  ctx.restore();
   ctx.fillText(shortDate(records[0]["Дата"]), start === end ? 250 : 76, 215);
   if (start !== end) {
     ctx.textAlign = "right";
@@ -2172,6 +2340,10 @@ function drawLabTrends(canvas, records) {
   }
   points.forEach((p, i) => {
     const x = positions[i];
+    ctx.fillStyle =
+      labStatus(records[i], refs.get(records[i])) === "Отклонения"
+        ? colors.getPropertyValue("--lab-alert").trim()
+        : ctx.strokeStyle;
     if (p.low !== p.high) {
       ctx.beginPath();
       ctx.moveTo(x, y(p.low));

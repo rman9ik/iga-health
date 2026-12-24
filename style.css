@@ -699,3 +699,42 @@ button.doc-list-button {
 .lab-trends details li:last-child {
   border-bottom: 0;
 }
+.lab-trends {
+  --lab-normal: #00835d;
+  --lab-alert: #c45109;
+}
+@media (prefers-color-scheme: dark) {
+  .lab-trends {
+    --lab-normal: #4de0af;
+    --lab-alert: #ff9954;
+  }
+}
+.lab-trends [hidden] {
+  display: none !important;
+}
+.lab-filters {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+  margin: 10px 0;
+}
+.lab-filters button {
+  font-size: 14px;
+  padding: 6px 3px;
+  margin: 0;
+}
+.lab-filters button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--card);
+  font-weight: 700;
+}
+.lab-legend {
+  display: block;
+  color: var(--lab-normal);
+  margin-top: 12px;
+}
+@media (max-width: 560px) {
+  .lab-filters {
+    grid-template-columns: 1fr 1fr;
+  }
+}
