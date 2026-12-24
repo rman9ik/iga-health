@@ -1737,7 +1737,7 @@ function records(key, fields) {
     );
   });
 }
-function reportButtons(record, card) {
+function reportSources(record) {
   const key = keys.get(record),
     links = new Set();
   for (const index of availableLabRows("reportIndex"))
@@ -1748,6 +1748,10 @@ function reportButtons(record, card) {
   const linked = availableLabRows("labDocument").filter(
     (doc) => links.has(keys.get(doc)) || labDocumentLinks(doc).includes(key),
   );
+  return { key, links, linked };
+}
+function reportButtons(record, card) {
+  const { key, links, linked } = reportSources(record);
   const bar = el("div", undefined, card);
   bar.className = "report-files";
   for (const doc of linked)
@@ -2700,6 +2704,7 @@ let folderFiles = [],
   fileFilter = "Все",
   oldestFirst = false;
 function resetFiles() {
+  missingOnly = false;
   folderFiles = [];
   fileQuery = "";
   fileFilter = "Все";
@@ -2803,7 +2808,94 @@ function projectPreview(entry) {
     dialog,
   );
 }
+let missingOnly = false;
+function missingReports() {
+  const conflicts = new Set(rows.filter(blocked).map((r) => r.key));
+  return data.lab
+    .filter((record) => {
+      if (
+        !record["Обследование / врач"] ||
+        record.therapyNote ||
+        record.labDocument ||
+        record.therapySource ||
+        record.labMeasure ||
+        record.labPlan ||
+        record.labReference ||
+        record.reportIndex
+      )
+        return false;
+      const note = record["Источник / рекомендации"] || "";
+      if (/письменное заключение (?:отсутствует|не выдавалось)/i.test(note))
+        return false;
+      const { key, linked } = reportSources(record);
+      return key && !conflicts.has(key) && !linked.length;
+    })
+    .sort((a, b) => b.Дата.localeCompare(a.Дата));
+}
+function documentTabs() {
+  const pending = missingReports();
+  const tabs = el("div");
+  tabs.className = "file-tabs";
+  tabs.setAttribute("role", "group");
+  tabs.setAttribute("aria-label", "Разделы документов");
+  for (const [label, value] of [
+    ["Все документы", false],
+    ["Недостающие · " + pending.length, true],
+  ]) {
+    const button = btn(
+      label,
+      () => {
+        missingOnly = value;
+        if (!value) {
+          fileQuery = "";
+          fileFilter = "Все";
+        }
+        render();
+        main
+          .querySelector('.file-tabs [aria-pressed="true"]')
+          ?.focus({ preventScroll: true });
+      },
+      tabs,
+    );
+    button.setAttribute("aria-pressed", String(value === missingOnly));
+  }
+  if (!missingOnly) return;
+  const list = el("section");
+  list.className = "file-list";
+  const status = el(
+    "p",
+    pending.length
+      ? "Записи без прикреплённого оригинала. Перед загрузкой сверьте дату на документе с датой записи."
+      : "Нет записей, ожидающих документа.",
+    list,
+  );
+  status.setAttribute("role", "status");
+  for (const record of pending) {
+    const card = el("article", undefined, list);
+    el("small", "Дата записи · " + shortDate(record.Дата), card);
+    el("strong", record["Обследование / врач"], card);
+    const note =
+      record["Источник / рекомендации"] || record["Результат / статус"] || "";
+    if (note)
+      el("p", note.length > 170 ? note.slice(0, 167) + "…" : note, card);
+    const actions = el("div", undefined, card);
+    actions.className = "row";
+    btn(
+      "Загрузить PDF или фото",
+      () => labDocumentForm(record),
+      actions,
+    ).className = "primary";
+    if (availableLabRows("labDocument").length)
+      btn(
+        "Выбрать из документов",
+        () => showLabSources(record, [], true),
+        actions,
+      );
+  }
+}
 function photo() {
+  documentTabs();
+  if (missingOnly) return;
   const actions = el("div");
   actions.className = "row";
   btn("Добавить документ", () => labDocumentForm(), actions).className =

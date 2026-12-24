@@ -812,3 +812,6 @@ button.doc-list-button {
 .file-list article img{display:block;max-height:130px;width:auto;max-width:100%;margin:1rem 0}
 .file-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh;overflow:auto}
 .lab-document p{overflow-wrap:anywhere}
+.file-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;background:var(--line);border-radius:15px;margin:0 0 1rem}
+.file-tabs button{font-size:.92rem;min-width:0;padding:.6rem .25rem;border:none;background:transparent;overflow-wrap:anywhere}
+.file-tabs button[aria-pressed="true"]{background:linear-gradient(120deg,#3452a1,#754398);color:white;font-weight:700}
