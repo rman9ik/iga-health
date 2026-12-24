@@ -4,6 +4,7 @@ import { openDiary } from "./src/db.js";
 import { sync, cloud } from "./src/cloud.js";
 import {
   check,
+  validate,
   change,
   same,
   snapshot,
@@ -60,19 +61,21 @@ let email = "",
   recovering = false,
   expired = false;
 const configured = /^sb_publishable_[a-zA-Z0-9_-]{15,}$/.test(publishable);
-const auth = configured
-  ? new AuthClient({
-      url: project + "/auth/v1",
-      headers: { apikey: publishable },
-      storageKey: sessionKey,
-      persistSession: true,
-      autoRefreshToken: true,
-      flowType: "pkce",
-      detectSessionInUrl: false,
-      fetch: (url, options) =>
-        fetch(url, { ...options, cache: "no-store", redirect: "error" }),
-    })
-  : null;
+const doctor = new URLSearchParams(location.search).get("doctor") === "1";
+const auth =
+  !doctor && configured
+    ? new AuthClient({
+        url: project + "/auth/v1",
+        headers: { apikey: publishable },
+        storageKey: sessionKey,
+        persistSession: true,
+        autoRefreshToken: true,
+        flowType: "pkce",
+        detectSessionInUrl: false,
+        fetch: (url, options) =>
+          fetch(url, { ...options, cache: "no-store", redirect: "error" }),
+      })
+    : null;
 function today() {
   const parts = new Intl.DateTimeFormat("en", {
     timeZone: "Asia/Almaty",
@@ -84,6 +87,7 @@ function today() {
   return [get("year"), get("month"), get("day")].join("-");
 }
 function status(current = rows) {
+  if (doctor) return;
   const pending = current.filter((r) => r.op).length,
     conflicts = current.filter(blocked).length;
   let state = !db
@@ -562,6 +566,16 @@ function el(tag, text, parent = main) {
 }
 function btn(text, fn, parent = main) {
   let n = el("button", text, parent);
+  if (
+    doctor &&
+    /^(Добавить|Изменить|Сохранить|Удалить|Загрузить|Настроить|Отключить|Принял|Пропустил|Снять отметку|Выбрать|Связать|Прикрепить|Сравнить варианты|Перенести|Сдано|Назначить дату)/.test(
+      text,
+    )
+  ) {
+    n.hidden = true;
+    n.disabled = true;
+    return n;
+  }
   n.onclick = fn;
   return n;
 }
@@ -607,6 +621,8 @@ const parents = {
   therapy: "med",
 };
 function go(screen) {
+  if (doctor && ["settings", "export", "orders", "account"].includes(screen))
+    return;
   tab = screen;
   page = 0;
   render();
@@ -1106,7 +1122,290 @@ function journal() {
     ["history", "Отметки по дням"],
   ]);
 }
+const partSize = 750000;
+async function shareRPC(args, owner) {
+  const headers = { apikey: publishable, "Content-Type": "application/json" };
+  if (owner) {
+    const session = (await auth.getSession()).data.session;
+    check(db === owner && session?.user.id === owner.owner);
+    headers.Authorization = "Bearer " + session.access_token;
+  }
+  const response = await fetch(
+    project + "/rest/v1/rpc/iga_share_" + (owner ? "manage" : "read"),
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(args),
+      cache: "no-store",
+      redirect: "error",
+      credentials: "omit",
+      signal: AbortSignal.timeout(60000),
+    },
+  );
+  check(response.ok && (!owner || db === owner));
+  return response.json();
+}
+async function shareKey(bytes, usage) {
+  return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, [usage]);
+}
+const shareParams = (token, seq, iv) => ({
+  name: "AES-GCM",
+  iv,
+  additionalData: new TextEncoder().encode(token + ":" + seq),
+});
+async function sealPart(key, token, seq, plain) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = new Uint8Array(
+    await crypto.subtle.encrypt(shareParams(token, seq, iv), key, plain),
+  );
+  let text = String.fromCharCode(...iv);
+  for (let i = 0; i < cipher.length; i += 24576)
+    text += String.fromCharCode(...cipher.subarray(i, i + 24576));
+  return btoa(text);
+}
+async function openPart(key, token, seq, body) {
+  const buffer = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
+  return crypto.subtle.decrypt(
+    shareParams(token, seq, buffer.subarray(0, 12)),
+    key,
+    buffer.subarray(12),
+  );
+}
+function sharePanel() {
+  const section = el("article");
+  el("h3", "Доступ для врача", section);
+  if (local || !auth || expired) {
+    el(
+      "p",
+      "Для создания и отзыва ссылок войдите в облачный профиль.",
+      section,
+    );
+    return;
+  }
+  const owner = db;
+  el(
+    "p",
+    "Копия на 24 часа без входа. Все медицинские разделы, включая фото, заключения и бланки с возможными ФИО и ИИН. Без настроек и файлов из локальной папки. Новые данные не добавляются.",
+    section,
+  );
+  el(
+    "p",
+    "Любой со ссылкой сможет читать и сохранять данные. Отзыв запрещает новые загрузки. Уже сохранённые копии останутся у получателя.",
+    section,
+  ).className = "note";
+  const create = btn("Создать ссылку на 24 часа", make, section);
+  const info = el("p", "", section);
+  info.role = "status";
+  const output = el("div", undefined, section),
+    list = el("div", undefined, section);
+  let current = "";
+  async function load() {
+    try {
+      const links = await shareRPC({ action: "list" }, owner);
+      list.replaceChildren();
+      el("h4", "Активные ссылки · " + links.length + " из 3", list);
+      for (const link of links) {
+        const row = el("div", undefined, list);
+        el(
+          "p",
+          "№ " +
+            link.id.slice(0, 8) +
+            " · до " +
+            new Date(link.until).toLocaleString("ru"),
+          row,
+        );
+        btn(
+          "Отозвать ссылку",
+          async () => {
+            if (
+              !confirm(
+                "Закрыть доступ по ссылке № " + link.id.slice(0, 8) + "?",
+              )
+            )
+              return;
+            try {
+              await shareRPC({ action: "revoke", token: link.id }, owner);
+              if (current === link.id) output.replaceChildren();
+              info.textContent = "Доступ отозван.";
+              await load();
+            } catch {
+              info.textContent =
+                "Не удалось подтвердить отзыв. Проверьте сеть и повторите.";
+            }
+          },
+          row,
+        );
+      }
+    } catch {
+      list.textContent =
+        "Не удалось загрузить список ссылок. Проверьте соединение.";
+    }
+  }
+  async function make() {
+    if (rows.some((r) => blocked(r) || r.op) || !navigator.onLine || working)
+      return (info.textContent =
+        "Дождитесь синхронизации и устраните конфликты.");
+    if (
+      !confirm(
+        "Создать доступ без входа ко всей медицинской истории, включая фото и документы с персональными данными? Передайте ссылку только врачу.",
+      )
+    )
+      return;
+    const token = id();
+    let started = false;
+    create.disabled = true;
+    dirty = true;
+    info.textContent = "Шифрование копии…";
+    try {
+      const raw = crypto.getRandomValues(new Uint8Array(32)),
+        key = await shareKey(raw, "encrypt");
+      const source = JSON.stringify({
+        at: new Date().toISOString(),
+        items: rows
+          .filter((r) => r.value)
+          .map(({ key, value }) => ({ key, value })),
+      });
+      check(source.length <= 134217728);
+      const buffer = await new Response(
+        new Blob([source]).stream().pipeThrough(new CompressionStream("gzip")),
+      ).arrayBuffer();
+      const count = Math.ceil(buffer.byteLength / partSize);
+      check(count > 0 && count < 256);
+      for (let seq = 0; seq <= count; seq++) {
+        check(section.isConnected && owner === db);
+        const plain =
+          seq === 0
+            ? new TextEncoder().encode(String(count))
+            : buffer.slice((seq - 1) * partSize, seq * partSize);
+        info.textContent =
+          "Загрузка зашифрованной копии · " + seq + " / " + count;
+        await shareRPC(
+          {
+            action: "put",
+            token,
+            seq,
+            payload: await sealPart(key, token, seq, plain),
+          },
+          owner,
+        );
+        started = true;
+      }
+      current = token;
+      const link =
+        "https://rman9ik.github.io/iga-health/?doctor=1#" +
+        token +
+        "." +
+        hex(raw);
+      output.replaceChildren();
+      const input = field(
+        output,
+        "Ссылка № " + token.slice(0, 8),
+        "text",
+        link,
+      );
+      input.readOnly = true;
+      btn(
+        "Скопировать ссылку",
+        async () => {
+          try {
+            await navigator.clipboard.writeText(link);
+            info.textContent = "Ссылка скопирована.";
+          } catch {
+            input.select();
+            info.textContent = "Скопируйте выделенную ссылку вручную.";
+          }
+        },
+        output,
+      );
+      if (navigator.share)
+        btn(
+          "Поделиться…",
+          () => navigator.share({ url: link }).catch(() => {}),
+          output,
+        );
+      info.textContent =
+        "Сохраните ссылку сейчас. После выхода ключ восстановить нельзя.";
+    } catch {
+      if (started)
+        await shareRPC({ action: "revoke", token }, owner).catch(() => {});
+      info.textContent =
+        "Ссылка не создана. Проверьте соединение и лимит активных ссылок.";
+    } finally {
+      create.disabled = false;
+      if (section.isConnected) {
+        dirty = true;
+        await load();
+      }
+    }
+  }
+  load();
+}
+async function readDoctor() {
+  window.addEventListener("hashchange", () => location.reload());
+  const fragment = location.hash.slice(1);
+  history.replaceState(null, "", location.pathname + "?doctor=1");
+  const header = document.querySelector("header");
+  header.replaceChildren();
+  el("h1", "Медицинский дневник · только чтение", header);
+  const message = el("p", "Проверка ссылки…", header);
+  document.querySelector("footer").hidden = true;
+  let timerId;
+  function close() {
+    clearInterval(timerId);
+    for (const url of labObjectUrls) URL.revokeObjectURL(url);
+    labObjectUrls.clear();
+    data = keys = null;
+    rows = [];
+    main.replaceChildren();
+    $("#nav").replaceChildren();
+    message.textContent =
+      "Нет доступа. Проверьте интернет и откройте исходную ссылку. Возможно, она отозвана или истекла.";
+  }
+  try {
+    check(/^[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(fragment));
+    const [token, secret] = fragment.split(".");
+    const key = await shareKey(
+      Uint8Array.from(secret.match(/../g), (x) => parseInt(x, 16)),
+      "decrypt",
+    );
+    const head = await shareRPC({ token, seq: 0 });
+    check(head);
+    const count = Number(
+      new TextDecoder().decode(await openPart(key, token, 0, head.body)),
+    );
+    check(Number.isInteger(count) && count > 0 && count < 256);
+    const chunks = [];
+    for (let seq = 1; seq <= count; seq++) {
+      message.textContent = "Открытие копии · " + seq + " / " + count;
+      const part = await shareRPC({ token, seq });
+      chunks.push(await openPart(key, token, seq, part.body));
+    }
+    const stream = new Blob(chunks)
+      .stream()
+      .pipeThrough(new DecompressionStream("gzip"));
+    const result = await new Response(stream).json();
+    for (const r of result.items) validate(r.key, r.value);
+    rows = result.items;
+    ({ data, keys } = snapshot(rows));
+    message.textContent =
+      "Копия на " +
+      new Date(result.at).toLocaleString("ru") +
+      " · доступ до " +
+      new Date(head.until).toLocaleString("ru");
+    render();
+    timerId = setInterval(async () => {
+      try {
+        if (!(await shareRPC({ token, seq: 0 }))) close();
+      } catch {
+        close();
+      }
+    }, 60000);
+  } catch {
+    close();
+  }
+}
 function settings() {
+  sharePanel();
   cards([
     ["orders", "Графики, дозировки и курсы"],
     ["account", "Профиль, синхронизация и конфликты"],
@@ -1114,13 +1413,14 @@ function settings() {
   ]);
 }
 function render() {
-  if (!db) return;
+  if (doctor ? !data : !db) return;
   dirty = false;
-  document.querySelector("#refresh").hidden = true;
+  if (!doctor) document.querySelector("#refresh").hidden = true;
   main.replaceChildren();
   let nav = document.querySelector("#nav");
   nav.replaceChildren();
   Object.entries(tabs).forEach(([k, v]) => {
+    if (doctor && k === "settings") return;
     const b = btn(v, () => go(k), nav);
     b.dataset.screen = k;
     if (k === (parents[tab] ?? tab)) {
@@ -1344,7 +1644,19 @@ function plans() {
           issue:
             "Начало курса и отметки расходятся. Проверьте синхронизацию и историю приёма.",
         };
-      return { m, pack, ...p };
+      const override =
+        p.review &&
+        data.lab.find(
+          (r) =>
+            r.labPlan && r.reviewFor === m.id && r.originalReview === p.review,
+        );
+      return {
+        m,
+        pack,
+        ...p,
+        override,
+        review: override ? override.Срок : p.review,
+      };
     });
 }
 function planCard(p, section, parent = main) {
@@ -1386,7 +1698,7 @@ function planCard(p, section, parent = main) {
         " дн. до последней таблетки.",
       a,
     );
-    if (section === "med") {
+    if (!doctor && section === "med") {
       const f = el("form", undefined, a);
       const d = field(f, "Дата первого фактического приёма", "date", "", true);
       d.min = pack["Дата"] > m.prescribed ? pack["Дата"] : m.prescribed;
@@ -1418,7 +1730,17 @@ function planCard(p, section, parent = main) {
     return;
   }
   el("p", "Первый приём — " + shortDate(first), a);
-  el("p", m.reviewName + " — " + shortDate(review), a);
+  el(
+    "p",
+    m.reviewName +
+      " — " +
+      (review
+        ? shortDate(review)
+        : p.override?.["Последняя сдача"]
+          ? "сдано " + shortDate(p.override["Последняя сдача"])
+          : "уточнить дату"),
+    a,
+  );
   if (p.used > total)
     el("p", "Число отметок превышает запас. Проверьте пополнение.", a);
   if (m.enabled || !left) {
@@ -1857,43 +2179,207 @@ const labPlanFields = [
   ["Периодичность", "text", ""],
   ["Источник / примечание", "textarea", ""],
 ];
+function repeatRule(row) {
+  if (row.repeatRule)
+    return /^[1-9]\d{0,2}[dwm]$/.test(row.repeatRule) ? row.repeatRule : "";
+  const s = (row.Периодичность || "").trim();
+  if (/^ежемесячно(?: |$)/i.test(s)) return "1m";
+  if (/^еженедельно(?: |$)/i.test(s)) return "1w";
+  const m = s.match(/^кажд(?:ые|ую|ый) (\d+) (недел|месяц|дн|день)/i);
+  return m
+    ? m[1] + ({ недел: "w", месяц: "m" }[m[2].toLowerCase()] || "d")
+    : "";
+}
+function nextExam(day, rule) {
+  if (!day || !rule) return "";
+  const date = new Date(day + "T00:00:00Z"),
+    n = Number(rule.slice(0, -1));
+  if (rule.endsWith("m")) {
+    const last = new Date(
+      Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + n + 1, 0),
+    );
+    date.setUTCMonth(
+      date.getUTCMonth() + n,
+      Math.min(last.getUTCDate(), date.getUTCDate()),
+    );
+  } else date.setUTCDate(date.getUTCDate() + n * (rule.endsWith("w") ? 7 : 1));
+  return date.toISOString().slice(0, 10);
+}
+function examActions(parent, row, generated = false) {
+  if (doctor) return;
+  const actions = el("div", undefined, parent);
+  actions.className = "exam-actions";
+  function open(done) {
+    dirty = true;
+    const dialog = labDialog(
+      done ? "Отметить сдачу" : "Перенести обследование",
+    );
+    dialog.addEventListener(
+      "close",
+      () => {
+        dirty = false;
+      },
+      { once: true },
+    );
+    el("p", row.Анализы, dialog);
+    if (row.Периодичность) el("small", row.Периодичность, dialog);
+    const form = el("form", undefined, dialog);
+    const date = field(
+      form,
+      done ? "Дата сдачи" : "Новая дата",
+      "date",
+      done ? today() : row.Срок,
+      true,
+    );
+    if (done) date.max = today();
+    else date.min = today();
+    const rule = repeatRule(row);
+    if (done) el("p", "Повторять от фактической даты сдачи", form);
+    const select = el("select", undefined, form);
+    select.setAttribute("aria-label", "Повторять");
+    for (const [unit, label] of [
+      ["", "Без автоповтора"],
+      ["d", "Каждые N дней"],
+      ["w", "Каждые N недель"],
+      ["m", "Каждые N месяцев"],
+    ])
+      select.add(new Option(label, unit));
+    select.value = rule.slice(-1);
+    const count = field(
+      form,
+      "Интервал",
+      "number",
+      rule.slice(0, -1) || "1",
+      true,
+    );
+    count.min = "1";
+    count.step = "1";
+    count.max = "365";
+    const preview = el("p", "", form);
+    function update() {
+      select.hidden = !done;
+      count.disabled = !done || !select.value;
+      count.parentElement.hidden = count.disabled;
+      const next =
+        done && select.value && count.validity.valid && date.validity.valid
+          ? nextExam(date.value, count.value + select.value)
+          : "";
+      preview.textContent = done
+        ? next
+          ? "Следующая сдача — " + shortDate(next)
+          : "Без следующей даты. Проверьте периодичность."
+        : "Меняется только срок в дневнике. Согласуйте перенос с врачом.";
+    }
+    form.oninput = update;
+    update();
+    const save = el(
+      "button",
+      done ? "Подтвердить сдачу" : "Сохранить перенос",
+      form,
+    );
+    save.className = "primary";
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      if (done && row["Последняя сдача"] >= date.value)
+        return alert("Дата должна быть позже предыдущей сдачи.");
+      if (!done && row["Последняя сдача"] >= date.value)
+        return alert("Выберите дату после последней сдачи.");
+      if (!done && date.value === row.Срок)
+        return alert("Выберите другую дату.");
+      dialog.close();
+      commit(() => {
+        if (generated) data.lab.push(row);
+        if (done) {
+          row["Последняя сдача"] = date.value;
+          row.examDates = [row.examDates, date.value]
+            .filter(Boolean)
+            .join("\n");
+          row.repeatRule = select.value ? count.value + select.value : "none";
+          row.Срок = select.value ? nextExam(date.value, row.repeatRule) : "";
+        } else {
+          row.previousDue = row.Срок;
+          row.Срок = date.value;
+        }
+      });
+    };
+  }
+  btn("Сдано", () => open(true), actions);
+  btn(row.Срок ? "Перенести" : "Назначить дату", () => open(false), actions);
+}
+function examRows() {
+  const tracked = plans();
+  const list = availableLabRows("labPlan").filter(
+    (r) => !r.reviewFor || tracked.some((p) => p.override === r),
+  );
+  for (const { m, review, override } of tracked) {
+    if (!review || override) continue;
+    list.push({
+      labPlan: true,
+      Дата: today(),
+      Срок: review,
+      Анализы: m.reviewName + " · " + m.name,
+      Периодичность: "Через " + m.reviewDays + " дней после первого приёма",
+      "Последняя сдача": "",
+      "Источник / примечание": "Контроль по назначению · " + shortDate(review),
+      reviewFor: m.id,
+      originalReview: review,
+    });
+  }
+  return list;
+}
 function examReminders(todayISO) {
   const dates = new Map();
   function add(date, title) {
     if (!dates.has(date)) dates.set(date, new Set());
     dates.get(date).add(title);
   }
-  for (const row of availableLabRows("labPlan")) {
-    if (row.Срок && row["Последняя сдача"] >= row.Срок) continue;
-    add(row.Срок || "", row.Анализы);
-  }
-  for (const { m, review } of plans()) {
-    if (review) add(review, m.reviewName + " · " + m.name);
+  for (const row of examRows()) {
+    if (
+      row["Последняя сдача"] &&
+      (!row.Срок || row["Последняя сдача"] >= row.Срок)
+    )
+      continue;
+    add(row.Срок || "", row);
   }
   if (!dates.size) return;
   const panel = el("section");
   panel.className = "exam-reminders";
   const head = el("div", undefined, panel);
   el("h3", "Обследования", head);
-  btn("Весь план", () => {
-    go("lab");
-    main.querySelector(".exam-plan").open = true;
-  }, head);
+  btn(
+    "Весь план",
+    () => {
+      go("lab");
+      main.querySelector(".exam-plan").open = true;
+    },
+    head,
+  );
   const ordered = [...dates.keys()].filter(Boolean).sort();
   const next = ordered.filter((d) => d >= todayISO);
   const past = ordered.filter((d) => d < todayISO).reverse();
   const plural = new Intl.PluralRules("ru");
   function show(date, parent) {
     const days = (Date.parse(date) - Date.parse(todayISO)) / 86400000;
-    const unit = { one: "день", few: "дня", many: "дней" }[plural.select(Math.abs(days))];
-    const label = days < 0 ? -days + " " + unit + " назад"
-      : days === 0 ? "Сегодня" : days === 1 ? "Завтра" : "Через " + days + " " + unit;
+    const unit = { one: "день", few: "дня", many: "дней" }[
+      plural.select(Math.abs(days))
+    ];
+    const label =
+      days < 0
+        ? -days + " " + unit + " назад"
+        : days === 0
+          ? "Сегодня"
+          : days === 1
+            ? "Завтра"
+            : "Через " + days + " " + unit;
     const item = el("div", undefined, parent);
     item.className = "exam-date";
     const badge = el("strong", label, item);
     if (days === 0 || days === 1) badge.className = "exam-soon";
     el("small", "Ориентир · " + shortDate(date), item);
-    for (const title of dates.get(date)) el("p", title, item);
+    for (const row of dates.get(date)) {
+      el("p", row.Анализы, item);
+      examActions(item, row, !data.lab.includes(row));
+    }
   }
   function fold(title) {
     const details = el("details", undefined, panel);
@@ -1911,36 +2397,25 @@ function examReminders(todayISO) {
   }
   if (dates.has("")) {
     const pending = fold("Уточнить дату · " + dates.get("").size);
-    for (const title of dates.get("")) el("p", title, pending);
+    for (const row of dates.get("")) {
+      el("p", row.Анализы, pending);
+      examActions(pending, row);
+    }
   }
 }
 function renderLabPlan() {
   const panel = el("details");
   panel.className = "exam-plan";
   el("summary", "План сдачи анализов", panel);
-  const planned = availableLabRows("labPlan");
-  const medication = plans().filter((p) => p.review);
-  if (medication.length) {
-    const next = medication.sort((a, b) => a.review.localeCompare(b.review))[0];
-    const upcoming = el(
-      "p",
-      next.m.name + " · " + next.m.reviewName + " — " + shortDate(next.review),
-    );
-    panel.before(upcoming);
+  const planned = examRows();
+  const next = plans()
+    .filter((p) => p.review && (!p.override || planned.includes(p.override)))
+    .sort((a, b) => a.review.localeCompare(b.review))[0];
+  if (next) {
+    const label = next.m.name + " · " + next.m.reviewName;
+    panel.before(el("p", label + " — " + shortDate(next.review)));
   }
   btn("Добавить пункт плана", () => editLabPlan(), panel);
-  for (const p of medication) {
-    const item = el("article", undefined, panel);
-    el("strong", p.m.name + " · " + p.m.reviewName, item);
-    el(
-      "p",
-      shortDate(p.review) +
-        " · через " +
-        p.m.reviewDays +
-        " дней после первого приёма",
-      item,
-    );
-  }
   for (const p of planned.sort((a, b) =>
     (a["Срок"] || "9999").localeCompare(b["Срок"] || "9999"),
   )) {
@@ -1963,7 +2438,28 @@ function renderLabPlan() {
         item,
       );
     if (p["Источник / примечание"]) el("p", p["Источник / примечание"], item);
-    btn("Изменить пункт плана", () => editLabPlan(p), item);
+    if (p.previousDue)
+      el("small", "Перенесено с " + shortDate(p.previousDue), item);
+    if (p.examDates)
+      el(
+        "p",
+        "Сдано · " + p.examDates.split("\n").map(shortDate).join(", "),
+        item,
+      );
+    if (p.repeatRule)
+      el(
+        "p",
+        p.repeatRule === "none"
+          ? "Без автоповтора"
+          : "Автоповтор · " +
+              p.repeatRule.slice(0, -1) +
+              " " +
+              { d: "дн.", w: "нед.", m: "мес." }[p.repeatRule.slice(-1)],
+        item,
+      );
+    examActions(item, p, !data.lab.includes(p));
+    if (data.lab.includes(p))
+      btn("Изменить пункт плана", () => editLabPlan(p), item);
   }
 }
 function editLabPlan(previous) {
@@ -1989,7 +2485,13 @@ function editLabPlan(previous) {
     if (!values["Анализы"]) return;
     commit(() =>
       previous
-        ? Object.assign(previous, values)
+        ? Object.assign(
+            previous,
+            previous.Периодичность !== values.Периодичность
+              ? { repeatRule: "" }
+              : {},
+            values,
+          )
         : data.lab.push({ ...values, labPlan: true, Дата: today() }),
     );
   };
@@ -2982,6 +3484,7 @@ function photo() {
     "Выберите папку проекта. Файлы останутся на этом устройстве до выхода или перезагрузки. Даты локальных файлов берутся из имени или времени изменения.",
     details,
   );
+  if (doctor) details.remove();
   const pick = field(details, "Выбрать папку", "file");
   pick.setAttribute("webkitdirectory", "");
   pick.multiple = true;
@@ -3495,7 +3998,7 @@ function exports() {
       }
     });
 }
-if ("serviceWorker" in navigator) {
+if (!doctor && "serviceWorker" in navigator) {
   navigator.serviceWorker
     .register("./sw.js", { updateViaCache: "none" })
     .then((reg) => {
@@ -3523,7 +4026,9 @@ if ("serviceWorker" in navigator) {
       $("#notice").textContent = "Автономная загрузка пока недоступна.";
     });
 }
-start().catch(() => {
-  $("#notice").textContent =
-    "Не удалось открыть дневник. Проверьте доступ к хранилищу браузера и перезагрузите страницу.";
-});
+if (doctor) readDoctor();
+else
+  start().catch(() => {
+    $("#notice").textContent =
+      "Не удалось открыть дневник. Проверьте доступ к хранилищу браузера и перезагрузите страницу.";
+  });
