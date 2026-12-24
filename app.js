@@ -1255,11 +1255,50 @@ async function updateLive(owner) {
     if (liveBusy === job) liveBusy = null;
   }
 }
-function livePanel(owner, section) {
+function drawDoctorQR(address, dialog) {
+  const qr = qrcode(0, "Q");
+  qr.addData(address, "Byte");
+  qr.make();
+
+  dialog.classList.add("doctor-qr");
+  const canvas = el("canvas", undefined, dialog);
+  canvas.setAttribute("aria-label", "Постоянная ссылка на дневник");
+  const size = qr.getModuleCount(),
+    scale = 10;
+  canvas.width = canvas.height = (size + 8) * scale;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#000";
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++)
+      if (qr.isDark(y, x))
+        ctx.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale);
+
+  return canvas;
+}
+function quickDoctor() {
+  const dialog = labDialog("QR-код для врача");
+  dialog.classList.add("quick-doctor");
+  const hide = () => {
+    if (document.hidden) dialog.close();
+  };
+  document.addEventListener("visibilitychange", hide);
+  dialog.addEventListener(
+    "close",
+    () => {
+      document.removeEventListener("visibilitychange", hide);
+      if (!main.querySelector("dialog[open]")) dirty = false;
+    },
+    { once: true },
+  );
+  livePanel(db, dialog, true);
+}
+function livePanel(owner, section, quick = false) {
   const box = el("div", undefined, section);
   box.className = "live-link";
-  el("h4", "Постоянная ссылка", box);
-  el(
+  if (!quick) el("h4", "Постоянная ссылка", box);
+  const warning = el(
     "p",
     "Без входа. Любой со ссылкой видит все медицинские разделы, фото и документы, включая ФИО и ИИН. Новые записи доступны после синхронизации и загрузки. Сохранённые копии отозвать нельзя.",
     box,
@@ -1282,7 +1321,10 @@ function livePanel(owner, section) {
       controls.inert = false;
     }
   }
+  let watch;
   async function load() {
+    clearTimeout(watch);
+    if (!box.isConnected) return;
     let link;
     try {
       link = await liveManage(owner, "get");
@@ -1294,6 +1336,7 @@ function livePanel(owner, section) {
       return;
     }
     controls.replaceChildren();
+    warning.hidden = false;
     if (!link) {
       status.textContent = "Доступ закрыт. Ссылка ещё не создана.";
       btn(
@@ -1327,6 +1370,34 @@ function livePanel(owner, section) {
       return active;
     };
     const active = state();
+    if (quick && active) {
+      warning.hidden = true;
+      drawDoctorQR(address, controls);
+      el(
+        "small",
+        "Наведите камеру на код. Показывайте его только врачу.",
+        controls,
+      );
+      btn(
+        "Закрыть доступ",
+        () =>
+          runAction(async () => {
+            clearTimeout(watch);
+            check(await liveManage(owner, "off", { token }));
+          }),
+        controls,
+      ).className = "live-off";
+      watch = setTimeout(
+        load,
+        link.until === "infinity"
+          ? 15000
+          : Math.min(
+              15000,
+              Math.max(1000, Date.parse(link.until) - Date.now() + 100),
+            ),
+      );
+      return;
+    }
     if (active) {
       el(
         "small",
@@ -1363,9 +1434,13 @@ function livePanel(owner, section) {
       [0, "До ручного отключения"],
     ])
       duration.add(new Option(title, n));
-    duration.value = "24";
+    duration.value = quick ? "1" : "24";
     btn(
-      active ? "Обновить данные и срок" : "Открыть доступ",
+      quick
+        ? "Открыть доступ и показать QR-код"
+        : active
+          ? "Обновить данные и срок"
+          : "Открыть доступ",
       () => {
         if (
           !navigator.onLine ||
@@ -1394,27 +1469,12 @@ function livePanel(owner, section) {
       },
       controls,
     ).className = "primary";
+    if (quick) return;
     btn(
       "Показать QR-код",
       () => {
-        const qr = qrcode(0, "Q");
-        qr.addData(address, "Byte");
-        qr.make();
         const dialog = labDialog("QR-код для врача");
-        dialog.classList.add("doctor-qr");
-        const canvas = el("canvas", undefined, dialog);
-        canvas.setAttribute("aria-label", "Постоянная ссылка на дневник");
-        const size = qr.getModuleCount(),
-          scale = 10;
-        canvas.width = canvas.height = (size + 8) * scale;
-        const ctx = canvas.getContext("2d");
-        ctx.fillStyle = "#fff";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.fillStyle = "#000";
-        for (let y = 0; y < size; y++)
-          for (let x = 0; x < size; x++)
-            if (qr.isDark(y, x))
-              ctx.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale);
+        const canvas = drawDoctorQR(address, dialog);
         const caption = el("strong", "Проверка доступа…", dialog);
         el(
           "p",
@@ -1840,7 +1900,14 @@ function render() {
   if (parents[tab])
     btn("‹ " + screens[parents[tab]], () => go(parents[tab])).className =
       "back";
-  el("h2", screens[tab]).className = "screen-title";
+  const heading = el("h2", screens[tab]);
+  heading.className = "screen-title";
+  if (tab === "today" && !doctor && !local && auth && !expired) {
+    const top = el("div");
+    top.className = "today-heading";
+    top.append(heading);
+    btn("QR-код", quickDoctor, top).className = "primary";
+  }
   if (tab !== "med") {
     if (day === calendarDay) day = today();
     calendarDay = today();

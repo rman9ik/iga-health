@@ -1,3 +1,17 @@
+.today-heading, .quick-doctor[open] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.today-heading { margin: 4px 0 16px; }
+.today-heading .screen-title, .quick-doctor h3 { margin: 0; }
+.today-heading button { border-radius: 14px; padding: 10px 16px; }
+.quick-doctor .live-link { width: 100%; margin: 0; border: 0; padding: 0; }
+.quick-doctor .doctor-qr canvas { margin: 0 auto; width: min(100%, 360px, 45dvh); }
+.quick-doctor [role=status] { text-align: center; margin: 8px 0; }
+.quick-doctor p[hidden] { display: none; }
 .doctor-qr { text-align: center; }
 .doctor-qr canvas {
   display: block;
