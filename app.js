@@ -1152,7 +1152,7 @@ function render() {
     settings,
     orders,
     history: intakeHistory,
-    therapy: () => plans().forEach((p) => planCard(p, "med")),
+    therapy: therapyPlan,
     health,
     lab,
     stock,
@@ -1162,6 +1162,99 @@ function render() {
   })[tab]();
 }
 const shortDate = (d) => d.split("-").reverse().join(".");
+function therapyPlan() {
+  const date = today();
+  const disputed = new Set(rows.filter(blocked).map((r) => r.key));
+  const tracked = plans();
+  const groups = new Map();
+  const normalize = (name) =>
+    name.trim().toLowerCase().replaceAll("ё", "е").replace(/\s+/g, " ");
+  const orders = data.meds
+    .filter((m) => !courseStatus(m, date))
+    .sort((a, b) => a.time.localeCompare(b.time));
+  for (const m of orders) {
+    if (disputed.has("meds:" + m.id)) {
+      note("Есть спорное назначение. Проверьте раздел «Облако».");
+      continue;
+    }
+    const key = normalize(m.name);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(m);
+  }
+  el(
+    "p",
+    shortDate(date) + " · Активных препаратов — " + groups.size,
+  ).className = "muted";
+  const week = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+  const grid = el("div");
+  grid.className = "therapy-grid";
+  for (const [key, group] of groups) {
+    const card = el("details", undefined, grid);
+    card.open = groups.size === 1;
+    const summary = el("summary", undefined, card);
+    el("strong", group[0].name, summary);
+    for (const m of group) {
+      const days = [...new Set(m.days)];
+      const freq =
+        days.length === 7
+          ? "ежедневно"
+          : days.map((d) => week[d]).join(", ") || "дни не указаны";
+      el("span", [m.time || "Без времени", m.dose, freq].join(" · "), summary);
+      if (m.startDate || m.endDate)
+        el(
+          "small",
+          [
+            m.startDate && "С " + shortDate(m.startDate),
+            m.endDate && "по " + shortDate(m.endDate) + " включительно",
+          ]
+            .filter(Boolean)
+            .join(" "),
+          summary,
+        );
+      const ref = date + "|" + m.id;
+      const status = disputed.has("logs:" + ref)
+        ? "Конфликт отметок"
+        : data.logs[ref]?.status ||
+          (scheduled(m, date) ? "Нет отметки" : "Сегодня не запланировано");
+      el("p", m.time + " · " + status, card);
+      if (m.tracking !== "daily-unit" && m.source)
+        el("small", "Источник · " + m.source, card);
+      const dates = Object.keys(data.logs)
+        .filter(
+          (k) =>
+            k.endsWith("|" + m.id) &&
+            !disputed.has("logs:" + k) &&
+            data.logs[k].status === "Принял" &&
+            data.logs[k].date <= date,
+        )
+        .map((k) => data.logs[k].date)
+        .sort();
+      if (dates.length)
+        el("p", "Последняя отметка приёма · " + shortDate(dates.at(-1)), card);
+      const plan = tracked.find((p) => p.m === m);
+      if (plan) planCard(plan, "med", card);
+    }
+    for (const pack of data.stock) {
+      if (pack.medId || disputed.has(keys.get(pack))) continue;
+      const form = pack["Препарат и форма"];
+      if (typeof form !== "string" || !form) continue;
+      const name = normalize(form.split(" — ")[0].split(" (")[0]);
+      if (name !== key) continue;
+      const left = pack["Остаток (шт.)"];
+      el("p", "Аптечка · " + form, card);
+      el(
+        "small",
+        left == null || left === ""
+          ? "Остаток не указан"
+          : "Внесённый остаток · " + left + " шт.",
+        card,
+      );
+    }
+  }
+  for (const p of tracked)
+    if (!p.m.startDate || (p.issue && disputed.has("meds:" + p.m.id)))
+      planCard(p, "med");
+}
 function plans() {
   const current = today();
   return data.meds
@@ -1195,10 +1288,10 @@ function plans() {
       return { m, pack, ...p };
     });
 }
-function planCard(p, section) {
+function planCard(p, section, parent = main) {
   const { m, pack, first, left, total, review, last, buy } = p;
-  const a = el("article");
-  el("strong", m.name, a);
+  const a = el("article", undefined, parent);
+  if (parent === main) el("strong", m.name, a);
   if (p.issue) {
     el("p", p.issue, a);
     return;
@@ -1333,7 +1426,7 @@ function med() {
   const tools = el("div");
   tools.className = "row screen-tools";
   btn("История приёма", () => go("history"), tools);
-  if (plans().length) btn("План лечения", () => go("therapy"), tools);
+  if (data.meds.length) btn("План лечения", () => go("therapy"), tools);
   let date = field(main, "Дата", "date", day, true);
   date.oninput = date.onchange = () => {
     if (!date.isConnected) return;

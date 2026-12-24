@@ -738,3 +738,36 @@ button.doc-list-button {
     grid-template-columns: 1fr 1fr;
   }
 }
+.therapy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 315px), 1fr));
+  align-items: start;
+  gap: 10px;
+}
+.therapy-grid details {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--accent);
+  border-radius: 16px;
+  padding: 12px 14px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.therapy-grid summary strong {
+  color: var(--ink);
+}
+.therapy-grid summary span,
+.therapy-grid small {
+  display: block;
+  margin-top: 6px;
+  line-height: 1.45;
+}
+.therapy-grid small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.therapy-grid article {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
