@@ -206,7 +206,8 @@ export function validate(key, value) {
         strings("source", "purpose", "beforeStart", "monitor", "reviewName") &&
           validDay(value.prescribed) &&
           (!value.enabled || !!value.startDate) &&
-          !value.endDate &&
+          // Dated courses also use daily stock tracking. Both dates are checked below.
+          (value.endDate === undefined || !!value.startDate) &&
           Array.isArray(value.days) &&
           new Set(value.days).size === 7 &&
           [value.reviewDays, value.reminderDays].every(
