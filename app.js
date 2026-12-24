@@ -1697,6 +1697,7 @@ function records(key, fields) {
           key === "lab" &&
           (x.labMeasure === true ||
             x.labReference === true ||
+            x.reportIndex === true ||
             x.therapySource === true ||
             x.therapyNote === true ||
             x.labDocument === true ||
@@ -1711,8 +1712,20 @@ function records(key, fields) {
     .sort((a, b) => b.x["Дата"].localeCompare(a.x["Дата"]) || b.i - a.i);
   paged(items, ({ x, i }) => {
     const card = el("article");
+    if (key === "lab") {
+      el(
+        "strong",
+        x["Обследование / врач"] + " · " + shortDate(x["Дата"]),
+        card,
+      );
+      reportButtons(x, card);
+    }
     for (const [name, value] of Object.entries(x))
-      if (value) el("p", name + ": " + value, card);
+      if (
+        value &&
+        !(key === "lab" && ["Дата", "Обследование / врач"].includes(name))
+      )
+        el("p", name + ": " + value, card);
     btn("Изменить", () => recordForm(key, fields, x), card);
     btn(
       "Удалить",
@@ -1722,6 +1735,45 @@ function records(key, fields) {
       card,
     );
   });
+}
+function reportButtons(record, card) {
+  const key = keys.get(record),
+    links = new Set();
+  for (const index of availableLabRows("reportIndex"))
+    for (const pair of String(index.links || "").split("\n")) {
+      const [from, to] = pair.split("|");
+      if (from === key) links.add(to);
+    }
+  const linked = availableLabRows("labDocument").filter(
+    (doc) => links.has(keys.get(doc)) || labDocumentLinks(doc).includes(key),
+  );
+  const bar = el("div", undefined, card);
+  bar.className = "report-files";
+  for (const doc of linked)
+    btn(
+      "Открыть " +
+        (doc.fileMime === "application/pdf" ? "PDF" : "фото") +
+        " · " +
+        doc["Название"],
+      () => showLabDocument(doc),
+      bar,
+    ).className = "primary";
+  for (const source of availableLabRows("therapyNote")) {
+    if (!links.has(keys.get(source))) continue;
+    btn(
+      "Открыть сводку пациента",
+      () => {
+        const dialog = labDialog(source["Обследование / врач"]);
+        for (const field of ["Результат / статус", "Источник / рекомендации"])
+          if (source[field])
+            el("p", source[field], dialog).style.whiteSpace = "pre-wrap";
+      },
+      bar,
+    );
+  }
+  if (!linked.length) el("small", "Оригинал не прикреплён", bar);
+  if (!key || rows.some((r) => r.key === key && blocked(r))) return;
+  btn("Прикрепить документ", () => showLabSources(record, linked, true), bar);
 }
 function recordForm(key, fields, editing) {
   dirty = true;
@@ -1893,7 +1945,7 @@ const labDocumentLinks = (doc) =>
 function renderLabDocuments() {
   const section = el("details");
   const documents = availableLabRows("labDocument").filter(
-    (doc) => !doc.therapyDocument,
+    (doc) => !doc.therapyDocument && !doc.reportDocument,
   );
   el("summary", "Бланки результатов · " + documents.length, section);
   btn("Загрузить фото или PDF", () => labDocumentForm(), section).className =
@@ -1909,14 +1961,18 @@ function renderLabDocuments() {
   }
 }
 function labDocumentForm(point) {
+  const report = !!point && !point.labMeasure;
   dirty = true;
   main.replaceChildren();
-  el("h2", "Загрузить бланк результата").className = "screen-title";
+  el(
+    "h2",
+    report ? "Документ к записи" : "Загрузить бланк результата",
+  ).className = "screen-title";
   focusScreen();
   const f = el("form");
   const date = field(
     f,
-    "Дата анализа",
+    report ? "Дата документа" : "Дата анализа",
     "date",
     point?.["Дата"] ?? today(),
     true,
@@ -1925,7 +1981,7 @@ function labDocumentForm(point) {
     f,
     "Название обследования",
     "text",
-    point?.["Показатель"] ?? "",
+    point?.["Показатель"] ?? point?.["Обследование / врач"] ?? "",
     true,
   );
   const lab = field(f, "Лаборатория или организация", "text", "");
@@ -1961,7 +2017,8 @@ function labDocumentForm(point) {
       const value = {
         labDocument: true,
         Дата: date.value,
-        "Тип даты": "Дата анализа",
+        "Тип даты": report ? "Дата документа" : "Дата анализа",
+        ...(report ? { reportDocument: true } : {}),
         Название: title.value.trim(),
         Организация: lab.value.trim(),
         "Имя файла": file.name,
@@ -2030,15 +2087,17 @@ function showLabDocument(doc) {
     labObjectUrls.delete(url);
   }, 300000);
 }
-function showLabSources(point, documents) {
-  if (documents.length === 1) {
+function showLabSources(point, documents, report = false) {
+  if (!report && documents.length === 1) {
     showLabDocument(documents[0]);
     return;
   }
   const dialog = labDialog(
-    point["Показатель"] + " · " + shortDate(point["Дата"]),
+    (point["Показатель"] || point["Обследование / врач"]) +
+      " · " +
+      shortDate(point["Дата"]),
   );
-  if (!documents.length)
+  if (!report && !documents.length)
     el("p", "Бланк к этой точке ещё не прикреплён.", dialog);
   for (const doc of documents)
     btn(
@@ -2073,7 +2132,7 @@ function showLabSources(point, documents) {
         ).value = String(i)),
     );
     btn(
-      "Связать с точкой",
+      report ? "Связать с записью" : "Связать с точкой",
       () => {
         if (select.value === "") return;
         const doc = existing[Number(select.value)];

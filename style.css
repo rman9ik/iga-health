@@ -787,3 +787,18 @@ button.doc-list-button {
 .lab-document p {
   overflow-wrap: anywhere;
 }
+.report-files {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.report-files button {
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.report-files small {
+  color: var(--muted);
+}
