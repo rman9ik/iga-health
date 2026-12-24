@@ -2289,11 +2289,20 @@ function renderLabTrends() {
   const disputed = new Set(rows.filter(blocked).map((r) => r.key));
   const series = new Map();
   const docsByPoint = new Map();
-  for (const document of availableLabRows("labDocument"))
+  const documents = availableLabRows("labDocument");
+  for (const document of documents)
     for (const key of labDocumentLinks(document)) {
       if (!docsByPoint.has(key)) docsByPoint.set(key, []);
       docsByPoint.get(key).push(document);
     }
+  const byKey = new Map(documents.map((doc) => [keys.get(doc), doc]));
+  for (const point of all) {
+    if (!point.sourceDocument) continue;
+    const doc = byKey.get(point.sourceDocument);
+    const key = keys.get(point);
+    const linked = docsByPoint.get(key) ?? [];
+    if (doc && !linked.includes(doc)) docsByPoint.set(key, [...linked, doc]);
+  }
   const openSource = (point) =>
     showLabSources(point, docsByPoint.get(keys.get(point)) ?? []);
   for (const r of all) {
