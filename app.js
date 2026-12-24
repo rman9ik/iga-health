@@ -7,6 +7,7 @@ import {
   validate,
   change,
   same,
+  sha,
   snapshot,
   flatten,
   resolve,
@@ -61,7 +62,8 @@ let email = "",
   recovering = false,
   expired = false;
 const configured = /^sb_publishable_[a-zA-Z0-9_-]{15,}$/.test(publishable);
-const doctor = new URLSearchParams(location.search).get("doctor") === "1";
+const doctorMode = new URLSearchParams(location.search).get("doctor");
+const doctor = doctorMode === "1" || doctorMode === "live";
 const auth =
   !doctor && configured
     ? new AuthClient({
@@ -255,6 +257,7 @@ async function run() {
     if (target === db) {
       attempt = 0;
       verified = true;
+      void updateLive(target);
     }
   } catch (e) {
     if (target !== db) return;
@@ -307,6 +310,7 @@ setInterval(() => {
 }, 45000);
 let epoch = 0;
 function lock() {
+  document.querySelector("#live-warning")?.remove();
   resetFiles();
   labMetric = "";
   for (const url of labObjectUrls) URL.revokeObjectURL(url);
@@ -1123,7 +1127,7 @@ function journal() {
   ]);
 }
 const partSize = 750000;
-async function shareRPC(args, owner) {
+async function shareRPC(args, owner, live = false) {
   const headers = { apikey: publishable, "Content-Type": "application/json" };
   if (owner) {
     const session = (await auth.getSession()).data.session;
@@ -1131,7 +1135,10 @@ async function shareRPC(args, owner) {
     headers.Authorization = "Bearer " + session.access_token;
   }
   const response = await fetch(
-    project + "/rest/v1/rpc/iga_share_" + (owner ? "manage" : "read"),
+    project +
+      "/rest/v1/rpc/iga_share_" +
+      (live ? "live_" : "") +
+      (owner ? "manage" : "read"),
     {
       method: "POST",
       headers,
@@ -1171,8 +1178,349 @@ async function openPart(key, token, seq, body) {
     buffer.subarray(12),
   );
 }
+const liveManage = (owner, act, p = {}) => shareRPC({ act, p }, owner, true);
+const liveDate = (d) =>
+  d === "infinity" ? "до отключения" : "до " + new Date(d).toLocaleString("ru");
+const fromHex = (s) => Uint8Array.from(s.match(/../g), (v) => parseInt(v, 16));
+let liveBusy = null;
+async function publishLive(owner, link, hours, progress = () => {}) {
+  const list = await owner.all();
+  check(owner === db && !list.some((r) => r.op || blocked(r)));
+  const rev = list.reduce((n, r) => n + r.version, 0);
+  if (hours === undefined && (!link.active || rev === link.rev)) return;
+  const { token, secret, epoch } = link;
+  const key = await shareKey(fromHex(secret), "encrypt");
+  const known = new Set(link.parts),
+    parts = [];
+  const values = list
+    .filter((r) => r.value)
+    .map(({ key, value }) => ({ key, value }));
+  const heavy = (r) => r.value.fileData || r.value.image;
+  const groups = [
+    values.filter((r) => !heavy(r)),
+    ...values.filter(heavy).map((r) => [r]),
+  ];
+  for (const [i, group] of groups.entries()) {
+    check(owner === db);
+    progress("Обновление данных · " + (i + 1) + " / " + groups.length);
+    const bytes = await new Response(
+      new Blob([JSON.stringify(group) + "\n"])
+        .stream()
+        .pipeThrough(new CompressionStream("gzip")),
+    ).arrayBuffer();
+    for (let offset = 0; offset < bytes.byteLength; offset += partSize) {
+      const plain = new Uint8Array(
+        1 + Math.min(partSize, bytes.byteLength - offset),
+      );
+      plain[0] = offset === 0 ? 1 : 0;
+      plain.set(new Uint8Array(bytes, offset, plain.length - 1), 1);
+      const tag = await sha(secret + (await sha(plain)));
+      parts.push(tag);
+      check(parts.length <= 256);
+      if (!known.has(tag)) {
+        const body = await sealPart(key, token, tag, plain);
+        check(await liveManage(owner, "put", { token, epoch, tag, body }));
+        known.add(tag);
+      }
+    }
+  }
+  check(
+    await liveManage(owner, hours === undefined ? "publish" : "enable", {
+      token,
+      epoch,
+      hours,
+      rev,
+      parts,
+    }),
+  );
+}
+async function updateLive(owner) {
+  if (liveBusy || owner !== db || local || expired) return;
+  const job = {};
+  liveBusy = job;
+  try {
+    const link = await liveManage(owner, "get");
+    if (link?.active) await publishLive(owner, link);
+    if (db === owner) document.querySelector("#live-warning")?.remove();
+  } catch {
+    if (db === owner && !document.querySelector("#live-warning")) {
+      const warning = el(
+        "small",
+        "Не удалось проверить обновление ссылки врача. Повторим после синхронизации.",
+        document.querySelector("header"),
+      );
+      warning.id = "live-warning";
+    }
+  } finally {
+    if (liveBusy === job) liveBusy = null;
+  }
+}
+function livePanel(owner, section) {
+  const box = el("div", undefined, section);
+  box.className = "live-link";
+  el("h4", "Постоянная ссылка", box);
+  el(
+    "p",
+    "Без входа. Любой со ссылкой видит все медицинские разделы, фото и документы, включая ФИО и ИИН. Новые записи доступны после синхронизации и загрузки. Сохранённые копии отозвать нельзя.",
+    box,
+  );
+  const status = el("p", "Проверка доступа…", box),
+    controls = el("div", undefined, box);
+  status.role = "status";
+  async function runAction(fn) {
+    dirty = true;
+    controls.inert = true;
+    try {
+      await fn();
+      await load();
+    } catch {
+      status.textContent =
+        "Не удалось подтвердить изменение. Проверьте сеть и состояние доступа.";
+      controls.replaceChildren();
+      btn("Проверить доступ", load, controls);
+    } finally {
+      controls.inert = false;
+    }
+  }
+  async function load() {
+    let link;
+    try {
+      link = await liveManage(owner, "get");
+    } catch {
+      status.textContent =
+        "Состояние доступа неизвестно. Проверьте соединение.";
+      controls.replaceChildren();
+      btn("Повторить проверку", load, controls);
+      return;
+    }
+    controls.replaceChildren();
+    if (!link) {
+      status.textContent = "Доступ закрыт. Ссылка ещё не создана.";
+      btn(
+        "Создать постоянную ссылку",
+        () =>
+          runAction(async () => {
+            check(
+              await liveManage(owner, "create", {
+                secret: hex(crypto.getRandomValues(new Uint8Array(32))),
+              }),
+            );
+          }),
+        controls,
+      );
+      return;
+    }
+    const { token, secret } = link;
+    const address =
+      "https://rman9ik.github.io/iga-health/?doctor=live#" +
+      token +
+      "." +
+      secret;
+    const state = () => {
+      const active =
+        link.active &&
+        (link.until === "infinity" || Date.parse(link.until) > Date.now());
+      status.textContent = active
+        ? "Доступ открыт · " + liveDate(link.until)
+        : "Доступ закрыт";
+      status.dataset.open = String(active);
+      return active;
+    };
+    const active = state();
+    if (active) {
+      el(
+        "small",
+        "Последняя публикация · " + new Date(link.stamp).toLocaleString("ru"),
+        controls,
+      );
+      btn(
+        "Закрыть доступ",
+        () =>
+          runAction(async () => {
+            check(await liveManage(owner, "off", { token }));
+          }),
+        controls,
+      ).className = "live-off";
+      if (link.until !== "infinity")
+        setTimeout(
+          () => {
+            if (
+              box.isConnected &&
+              status.dataset.open === "true" &&
+              controls.contains(duration)
+            )
+              load();
+          },
+          Math.max(0, Date.parse(link.until) - Date.now() + 1000),
+        );
+    }
+    const duration = el("select", undefined, controls);
+    duration.setAttribute("aria-label", "Срок доступа");
+    for (const [n, title] of [
+      [1, "На 1 час"],
+      [24, "На сутки"],
+      [168, "На неделю"],
+      [0, "До ручного отключения"],
+    ])
+      duration.add(new Option(title, n));
+    duration.value = "24";
+    btn(
+      active ? "Обновить данные и срок" : "Открыть доступ",
+      () => {
+        if (
+          !navigator.onLine ||
+          !verified ||
+          rows.some((r) => blocked(r) || r.op)
+        ) {
+          status.textContent = "Дождитесь полной синхронизации без конфликтов.";
+          return;
+        }
+        if (
+          !confirm(
+            "Открыть все медицинские данные, включая новые записи и документы, каждому со ссылкой? " +
+              duration.selectedOptions[0].text +
+              " с момента публикации. Все прежние получатели также получат доступ.",
+          )
+        )
+          return;
+        runAction(() =>
+          publishLive(
+            owner,
+            link,
+            Number(duration.value),
+            (s) => (status.textContent = s),
+          ),
+        );
+      },
+      controls,
+    ).className = "primary";
+    const copy = btn(
+      "Копировать постоянную ссылку",
+      async () => {
+        try {
+          await navigator.clipboard.writeText(address);
+          copy.textContent = "Ссылка скопирована";
+        } catch {
+          const input = field(controls, "Скопируйте ссылку", "text", address);
+          input.readOnly = true;
+          input.select();
+        }
+      },
+      controls,
+    );
+    if (navigator.share)
+      btn(
+        "Поделиться постоянной ссылкой",
+        () => navigator.share({ url: address }).catch(() => {}),
+        controls,
+      );
+    btn("Проверить доступ", load, controls);
+    btn(
+      "Удалить постоянную ссылку",
+      () => {
+        if (
+          confirm(
+            "Навсегда отключить этот адрес? Записи дневника сохранятся. Новую ссылку нужно будет передать заново.",
+          )
+        )
+          runAction(async () => {
+            check(await liveManage(owner, "remove", { token }));
+          });
+      },
+      controls,
+    );
+  }
+  load();
+}
+async function readLive(token, key, message, clear) {
+  const read = (seq, revision = -1) =>
+    shareRPC({ token, seq, revision }, null, true);
+  let current = "",
+    loading = false,
+    cache = new Map(),
+    expiry,
+    serial = 0;
+  const hide = () => {
+    serial++;
+    current = "";
+    cache.clear();
+    clearTimeout(expiry);
+    clear();
+    message.textContent =
+      "Доступ закрыт или нет связи. Проверяем автоматически.";
+  };
+  async function poll() {
+    if (loading || document.hidden) return;
+    loading = true;
+    const job = serial;
+    try {
+      const head = await read(0);
+      check(head && job === serial);
+      const deadline =
+        head.until === "infinity" ? Infinity : Date.parse(head.until);
+      check(deadline > Date.now());
+      clearTimeout(expiry);
+      if (Number.isFinite(deadline))
+        expiry = setTimeout(hide, deadline - Date.now());
+      if (head.stamp === current) return;
+      const fresh = new Map(),
+        groups = [];
+      for (const [i, tag] of head.parts.entries()) {
+        check(job === serial);
+        message.textContent =
+          "Обновление · " + (i + 1) + " / " + head.parts.length;
+        let bytes = cache.get(tag);
+        if (!bytes) {
+          const part = await read(i + 1, head.rev);
+          bytes = new Uint8Array(await openPart(key, token, tag, part.body));
+        }
+        fresh.set(tag, bytes);
+        if (bytes[0]) groups.push([]);
+        groups.at(-1).push(bytes.subarray(1));
+      }
+      const items = [];
+      for (const group of groups) {
+        const stream = new Blob(group)
+          .stream()
+          .pipeThrough(new DecompressionStream("gzip"));
+        const list = await new Response(stream).json();
+        for (const r of list) {
+          validate(r.key, r.value);
+          items.push(r);
+        }
+      }
+      const latest = await read(0);
+      check(
+        latest?.stamp === head.stamp && job === serial && deadline > Date.now(),
+      );
+      cache = fresh;
+      current = head.stamp;
+      for (const url of labObjectUrls) URL.revokeObjectURL(url);
+      labObjectUrls.clear();
+      rows = items;
+      ({ data, keys } = snapshot(rows));
+      message.textContent =
+        "Обновлено " +
+        new Date(head.stamp).toLocaleString("ru") +
+        " · доступ " +
+        liveDate(head.until);
+      render();
+    } catch {
+      hide();
+    } finally {
+      loading = false;
+    }
+  }
+  setInterval(poll, 15000);
+  window.addEventListener("offline", hide);
+  window.addEventListener("online", poll);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) poll();
+  });
+  await poll();
+}
 function sharePanel() {
-  const section = el("article");
+  let section = el("article");
   el("h3", "Доступ для врача", section);
   if (local || !auth || expired) {
     el(
@@ -1183,6 +1531,10 @@ function sharePanel() {
     return;
   }
   const owner = db;
+  livePanel(owner, section);
+  const snap = el("details", undefined, section);
+  el("summary", "Разовая копия на 24 часа", snap);
+  section = snap;
   el(
     "p",
     "Копия на 24 часа без входа. Все медицинские разделы, включая фото, заключения и бланки с возможными ФИО и ИИН. Без настроек и файлов из локальной папки. Новые данные не добавляются.",
@@ -1343,7 +1695,7 @@ function sharePanel() {
 async function readDoctor() {
   window.addEventListener("hashchange", () => location.reload());
   const fragment = location.hash.slice(1);
-  history.replaceState(null, "", location.pathname + "?doctor=1");
+  history.replaceState(null, "", location.pathname + "?doctor=" + doctorMode);
   const header = document.querySelector("header");
   header.replaceChildren();
   el("h1", "Медицинский дневник · только чтение", header);
@@ -1368,6 +1720,8 @@ async function readDoctor() {
       Uint8Array.from(secret.match(/../g), (x) => parseInt(x, 16)),
       "decrypt",
     );
+    if (doctorMode === "live")
+      return await readLive(token, key, message, close);
     const head = await shareRPC({ token, seq: 0 });
     check(head);
     const count = Number(

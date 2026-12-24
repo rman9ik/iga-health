@@ -1,3 +1,9 @@
+.live-link { padding: 12px; border: 1px solid var(--line); border-radius: 16px; margin-bottom: 16px; }
+.live-link h4 { margin: 0; }
+.live-link [role=status] { font-weight: 700; }
+.live-link [data-open=true] { color: var(--accent); }
+.live-link > div { display: grid; gap: 8px; grid-template-columns: minmax(0,1fr); }
+.live-link .live-off { background: #ac2647; color: white; }
 .exam-actions {
   display: flex;
   gap: 8px;
