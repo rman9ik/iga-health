@@ -1,4 +1,4 @@
-import { AuthClient } from "./vendor/auth.js";
+import { AuthClient, qrcode } from "./vendor/auth.js";
 import { project, publishable } from "./src/config.js";
 import { openDiary } from "./src/db.js";
 import { sync, cloud } from "./src/cloud.js";
@@ -1394,6 +1394,61 @@ function livePanel(owner, section) {
       },
       controls,
     ).className = "primary";
+    btn(
+      "Показать QR-код",
+      () => {
+        const qr = qrcode(0, "Q");
+        qr.addData(address, "Byte");
+        qr.make();
+        const dialog = labDialog("QR-код для врача");
+        dialog.classList.add("doctor-qr");
+        const canvas = el("canvas", undefined, dialog);
+        canvas.setAttribute("aria-label", "Постоянная ссылка на дневник");
+        const size = qr.getModuleCount(),
+          scale = 10;
+        canvas.width = canvas.height = (size + 8) * scale;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = "#000";
+        for (let y = 0; y < size; y++)
+          for (let x = 0; x < size; x++)
+            if (qr.isDark(y, x))
+              ctx.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale);
+        const caption = el("strong", "Проверка доступа…", dialog);
+        el(
+          "p",
+          "Наведите камеру телефона на код. Показывайте его только врачу. Снимок кода даёт тот же доступ, что и ссылка.",
+          dialog,
+        );
+        async function checkAccess() {
+          if (!dialog.isConnected) return cleanup();
+          try {
+            const current = await liveManage(owner, "get");
+            if (!current || current.token !== token) return dialog.close();
+            caption.textContent = current.active
+              ? "Доступ открыт · " + liveDate(current.until)
+              : "Доступ закрыт. Чтобы врач увидел записи, откройте доступ в настройках.";
+          } catch {
+            caption.textContent =
+              "Не удалось проверить доступ. Проверьте сеть.";
+          }
+        }
+        const hide = () => {
+          if (document.hidden) dialog.close();
+        };
+        document.addEventListener("visibilitychange", hide);
+        const poll = setInterval(checkAccess, 15000);
+        function cleanup() {
+          clearInterval(poll);
+          document.removeEventListener("visibilitychange", hide);
+          canvas.width = 0;
+        }
+        dialog.addEventListener("close", cleanup, { once: true });
+        checkAccess();
+      },
+      controls,
+    );
     const copy = btn(
       "Копировать постоянную ссылку",
       async () => {

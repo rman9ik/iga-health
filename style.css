@@ -1,3 +1,11 @@
+.doctor-qr { text-align: center; }
+.doctor-qr canvas {
+  display: block;
+  width: min(100%, 380px, 49dvh);
+  height: auto;
+  image-rendering: pixelated;
+  margin: 12px auto;
+}
 .live-link { padding: 12px; border: 1px solid var(--line); border-radius: 16px; margin-bottom: 16px; }
 .live-link h4 { margin: 0; }
 .live-link [role=status] { font-weight: 700; }
