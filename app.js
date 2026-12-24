@@ -668,6 +668,7 @@ function overview() {
     },
     card,
   ).className = "primary";
+  examReminders(date);
   wellnessCharts(date);
   cards([
     ["health", "Измерения и симптомы"],
@@ -1856,8 +1857,66 @@ const labPlanFields = [
   ["Периодичность", "text", ""],
   ["Источник / примечание", "textarea", ""],
 ];
+function examReminders(todayISO) {
+  const dates = new Map();
+  function add(date, title) {
+    if (!dates.has(date)) dates.set(date, new Set());
+    dates.get(date).add(title);
+  }
+  for (const row of availableLabRows("labPlan")) {
+    if (row.Срок && row["Последняя сдача"] >= row.Срок) continue;
+    add(row.Срок || "", row.Анализы);
+  }
+  for (const { m, review } of plans()) {
+    if (review) add(review, m.reviewName + " · " + m.name);
+  }
+  if (!dates.size) return;
+  const panel = el("section");
+  panel.className = "exam-reminders";
+  const head = el("div", undefined, panel);
+  el("h3", "Обследования", head);
+  btn("Весь план", () => {
+    go("lab");
+    main.querySelector(".exam-plan").open = true;
+  }, head);
+  const ordered = [...dates.keys()].filter(Boolean).sort();
+  const next = ordered.filter((d) => d >= todayISO);
+  const past = ordered.filter((d) => d < todayISO).reverse();
+  const plural = new Intl.PluralRules("ru");
+  function show(date, parent) {
+    const days = (Date.parse(date) - Date.parse(todayISO)) / 86400000;
+    const unit = { one: "день", few: "дня", many: "дней" }[plural.select(Math.abs(days))];
+    const label = days < 0 ? -days + " " + unit + " назад"
+      : days === 0 ? "Сегодня" : days === 1 ? "Завтра" : "Через " + days + " " + unit;
+    const item = el("div", undefined, parent);
+    item.className = "exam-date";
+    const badge = el("strong", label, item);
+    if (days === 0 || days === 1) badge.className = "exam-soon";
+    el("small", "Ориентир · " + shortDate(date), item);
+    for (const title of dates.get(date)) el("p", title, item);
+  }
+  function fold(title) {
+    const details = el("details", undefined, panel);
+    el("summary", title, details);
+    return details;
+  }
+  for (const date of next.slice(0, 2)) show(date, panel);
+  if (next.length > 2) {
+    const more = fold("Следующие даты · " + (next.length - 2));
+    for (const date of next.slice(2)) show(date, more);
+  }
+  if (past.length) {
+    const previous = fold("Сверить прошедшие сроки · " + past.length);
+    for (const date of past) show(date, previous);
+  }
+  if (dates.has("")) {
+    const pending = fold("Уточнить дату · " + dates.get("").size);
+    for (const title of dates.get("")) el("p", title, pending);
+  }
+}
 function renderLabPlan() {
   const panel = el("details");
+  panel.className = "exam-plan";
   el("summary", "План сдачи анализов", panel);
   const planned = availableLabRows("labPlan");
   const medication = plans().filter((p) => p.review);

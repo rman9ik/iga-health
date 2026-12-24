@@ -1,3 +1,26 @@
+.exam-reminders {
+  margin: 16px 0;
+  padding: 10px 16px;
+  background: linear-gradient(120deg, #2ac6bf16, transparent 65%), var(--card);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  overflow-wrap: anywhere;
+}
+.exam-reminders > div:first-child, .exam-date {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.exam-reminders h3 { margin: 0; }
+.exam-reminders button { background: transparent; color: var(--accent); border: none; }
+.exam-date, .exam-reminders details { border-top: 1px solid var(--line); }
+.exam-date { padding: 10px 0; }
+.exam-date strong { color: var(--ink); background: #27bfa82e; padding: 4px 9px; border-radius: 10px; }
+.exam-date .exam-soon { background: #ffae404a; }
+.exam-reminders p { flex-basis: 100%; margin: 3px 0; }
+.exam-reminders summary { padding: 10px 0; color: var(--accent); cursor: pointer; }
 :root {
   color-scheme: light dark;
   --bg: #f1f5f4;
