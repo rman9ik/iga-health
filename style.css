@@ -802,3 +802,13 @@ button.doc-list-button {
 .report-files small {
   color: var(--muted);
 }
+
+.file-tools {margin: .8rem 0;align-items:center}
+.file-tools select {flex:1; min-width:9rem}
+.file-list article{overflow-wrap:anywhere;padding:1rem; border-left:4px solid var(--accent)}
+.file-list small,.file-list strong{display:block}
+.file-list strong{font-size:1.08rem;margin:.45rem 0}
+.file-list p{margin:.45rem 0 .8rem;color:var(--muted)}
+.file-list article img{display:block;max-height:130px;width:auto;max-width:100%;margin:1rem 0}
+.file-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh;overflow:auto}
+.lab-document p{overflow-wrap:anywhere}

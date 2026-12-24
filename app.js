@@ -303,6 +303,7 @@ setInterval(() => {
 }, 45000);
 let epoch = 0;
 function lock() {
+  resetFiles();
   labMetric = "";
   for (const url of labObjectUrls) URL.revokeObjectURL(url);
   labObjectUrls.clear();
@@ -587,7 +588,7 @@ const screens = {
   health: "Самочувствие",
   lab: "Обследования",
   stock: "Аптечка",
-  photo: "Фото",
+  photo: "Документы",
   export: "Экспорт",
   account: "Облако",
   orders: "Назначения",
@@ -1100,7 +1101,7 @@ function journal() {
     ["health", "Измерения и симптомы"],
     ["lab", "Анализы и консультации"],
     ["stock", "Упаковки и остатки"],
-    ["photo", "Фотографии дневника"],
+    ["photo", "Бланки, заключения и фото"],
     ["history", "Отметки по дням"],
   ]);
 }
@@ -1985,6 +1986,8 @@ function labDocumentForm(point) {
     true,
   );
   const lab = field(f, "Лаборатория или организация", "text", "");
+  const summary = field(f, "Краткое описание", "text");
+  summary.maxLength = 300;
   const input = field(f, "Фото или PDF", "file", "", true);
   input.accept = "application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png";
   el("small", "PDF, JPEG или PNG, до 12 МБ.", f);
@@ -2022,6 +2025,7 @@ function labDocumentForm(point) {
         Название: title.value.trim(),
         Организация: lab.value.trim(),
         "Имя файла": file.name,
+        Описание: summary.value.trim(),
         Связи: link ?? "",
         fileMime: mime,
         fileData: encodeLabDocument(bytes),
@@ -2598,12 +2602,407 @@ function stock() {
     "Для связанных упаковок остаток рассчитывается по отметкам «Принял». Для прочих препаратов остатки вводятся вручную.",
   );
 }
+// Preview local Office and ZIP files without executing content or extracting to disk.
+async function inspectArchive(file, ext) {
+  const tail = new DataView(
+    await file.slice(Math.max(0, file.size - 65557)).arrayBuffer(),
+  );
+  let end = tail.byteLength - 22;
+  while (end >= 0 && tail.getUint32(end, true) !== 0x06054b50) end--;
+  check(end >= 0);
+  const start = tail.getUint32(end + 16, true),
+    size = tail.getUint32(end + 12, true);
+  check(size <= 4000000 && start + size <= file.size);
+  const dir = new DataView(await file.slice(start, start + size).arrayBuffer());
+  const files = new Map(),
+    decoder = new TextDecoder();
+  for (let i = 0; i < dir.byteLength;) {
+    check(dir.getUint32(i, true) === 0x02014b50 && files.size < 10000);
+    const n = dir.getUint16(i + 28, true);
+    const name = decoder.decode(new Uint8Array(dir.buffer, i + 46, n));
+    files.set(name, {
+      offset: dir.getUint32(i + 42, true),
+      length: dir.getUint32(i + 20, true),
+      method: dir.getUint16(i + 10, true),
+    });
+    i += 46 + n + dir.getUint16(i + 30, true) + dir.getUint16(i + 32, true);
+  }
+  if (ext === "zip")
+    return (
+      "Содержимое архива\n" + [...files.keys()].join("\n").slice(0, 100000)
+    );
+  let budget = 5000000;
+  async function xml(name) {
+    const { offset, length, method } = files.get(name);
+    check(length <= 5000000 && (method === 0 || method === 8));
+    const header = new DataView(
+      await file.slice(offset, offset + 30).arrayBuffer(),
+    );
+    const pos =
+      offset + 30 + header.getUint16(26, true) + header.getUint16(28, true);
+    const stream = file.slice(pos, pos + length).stream();
+    const reader = (
+      method === 8
+        ? stream.pipeThrough(new DecompressionStream("deflate-raw"))
+        : stream
+    ).getReader();
+    const chunks = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      budget -= value.length;
+      if (budget < 0) {
+        await reader.cancel();
+        throw Error();
+      }
+      chunks.push(value);
+    }
+    const raw = await new Blob(chunks).text();
+    check(!/<!DOCTYPE/i.test(raw));
+    return new DOMParser().parseFromString(raw, "application/xml");
+  }
+  const strings = files.has("xl/sharedStrings.xml")
+    ? Array.from(
+        (await xml("xl/sharedStrings.xml")).querySelectorAll("si"),
+        (s) => s.textContent,
+      )
+    : [];
+  const names = Array.from(
+    (await xml("xl/workbook.xml")).querySelectorAll("sheet"),
+    (s) => s.getAttribute("name"),
+  );
+  const lines = ["Предпросмотр · до 100 строк с листа, без форматирования"];
+  for (const key of [...files.keys()]
+    .filter((x) => /^xl\/worksheets\/sheet\d+\.xml$/.test(x))
+    .slice(0, 20)) {
+    const sheet = await xml(key);
+    lines.push("\n" + (names[Number(key.match(/(\d+)\.xml$/)[1]) - 1] || key));
+    for (const row of Array.from(sheet.querySelectorAll("row")).slice(0, 100)) {
+      lines.push(
+        Array.from(row.querySelectorAll("c"))
+          .slice(0, 40)
+          .map((c) => {
+            const v = c.querySelector("v")?.textContent || "";
+            return String(
+              c.getAttribute("t") === "s"
+                ? strings[v]
+                : c.querySelector("is")?.textContent || v,
+            ).slice(0, 300);
+          })
+          .join(" | "),
+      );
+    }
+  }
+  return lines.join("\n").slice(0, 150000);
+}
+let folderFiles = [],
+  fileQuery = "",
+  fileFilter = "Все",
+  oldestFirst = false;
+function resetFiles() {
+  folderFiles = [];
+  fileQuery = "";
+  fileFilter = "Все";
+  oldestFirst = false;
+}
+function projectEntry(file) {
+  const path = file.webkitRelativePath || file.name;
+  const iso =
+    file.name.match(/^(\d{4}-\d\d-\d\d)/)?.[1] ||
+    file.name
+      .match(/^(\d\d)\.(\d\d)\.(\d{4})/)
+      ?.slice(1)
+      .reverse()
+      .join("-");
+  const date = iso || new Date(file.lastModified).toLocaleDateString("sv-SE");
+  const title = file.name
+    .replace(/^(?:\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})_/, "")
+    .replace(/\.[^.]+$/, "")
+    .replaceAll("_", " ");
+  const ext = file.name.split(".").pop().toLowerCase();
+  const kind =
+    {
+      xlsx: "Таблица Excel",
+      md: "Текстовая заметка",
+      csv: "Таблица",
+      zip: "Архив",
+      json: "Данные JSON",
+      pdf: "Документ PDF",
+      png: "Изображение",
+      jpg: "Фотография",
+      jpeg: "Фотография",
+    }[ext] || "Файл";
+  return {
+    file,
+    path,
+    title,
+    ext,
+    date,
+    category: "На устройстве",
+    description:
+      kind + " · " + path + (iso ? " · дата из имени" : " · дата изменения"),
+  };
+}
+function projectPreview(entry) {
+  const { file, ext, path } = entry;
+  const dialog = labDialog(file.name);
+  el("p", path, dialog);
+  const mime = {
+    pdf: "application/pdf",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+  }[ext];
+  if (mime) {
+    const url = URL.createObjectURL(file.slice(0, file.size, mime));
+    labObjectUrls.add(url);
+    dialog.addEventListener(
+      "close",
+      () => {
+        URL.revokeObjectURL(url);
+        labObjectUrls.delete(url);
+      },
+      { once: true },
+    );
+    if (ext === "pdf") {
+      const link = el("a", "Открыть PDF", dialog);
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    } else {
+      const im = el("img", undefined, dialog);
+      im.alt = file.name;
+      im.src = url;
+    }
+  } else {
+    const preview = el("pre", "Загрузка…", dialog);
+    preview.className = "file-preview";
+    (async () => {
+      if (ext === "xlsx" || ext === "zip") return inspectArchive(file, ext);
+      if (
+        /^(md|txt|csv|json|xml|js|css|html|log|sql|ps1|yml|ts|mjs|gitignore|py|svg)$/.test(
+          ext,
+        )
+      )
+        return (
+          (await file.slice(0, 100000).text()) +
+          (file.size > 100000 ? "\n… Показано начало файла" : "")
+        );
+      return "Для этого формата доступно только скачивание.";
+    })()
+      .then((t) => (preview.textContent = t))
+      .catch(
+        () =>
+          (preview.textContent = "Предпросмотр недоступен. Скачайте оригинал."),
+      );
+  }
+  btn(
+    "Скачать файл",
+    () => download(file.name, file, "application/octet-stream"),
+    dialog,
+  );
+}
 function photo() {
-  btn("Добавить фото", photoForm).className = "primary";
-  const items = data.photo
-    .map((x, i) => ({ x, i }))
-    .sort((a, b) => b.x.date.localeCompare(a.x.date) || b.i - a.i);
-  paged(items, ({ x, i }) => photoCard(x, i), "Фотографий пока нет.");
+  const actions = el("div");
+  actions.className = "row";
+  btn("Добавить документ", () => labDocumentForm(), actions).className =
+    "primary";
+  btn("Добавить фото", photoForm, actions);
+  const details = el("details");
+  el(
+    "summary",
+    folderFiles.length
+      ? "Локальная папка · " + folderFiles.length
+      : "Показать файлы папки проекта",
+    details,
+  );
+  el(
+    "p",
+    "Выберите папку проекта. Файлы останутся на этом устройстве до выхода или перезагрузки. Даты локальных файлов берутся из имени или времени изменения.",
+    details,
+  );
+  const pick = field(details, "Выбрать папку", "file");
+  pick.setAttribute("webkitdirectory", "");
+  pick.multiple = true;
+  pick.onchange = () => {
+    if (!pick.files.length) return;
+    folderFiles = Array.from(pick.files, projectEntry);
+    fileQuery = "";
+    fileFilter = "На устройстве";
+    render();
+  };
+  if (folderFiles.length)
+    btn(
+      "Отключить папку",
+      () => {
+        resetFiles();
+        render();
+      },
+      details,
+    );
+  const visits = new Map(data.lab.map((v) => [keys.get(v), v]));
+  const via = new Map();
+  for (const row of availableLabRows("reportIndex"))
+    for (const pair of String(row.links || "").split("\n")) {
+      const [from, to] = pair.split("|");
+      if (!via.has(to)) via.set(to, from);
+    }
+  const items = availableLabRows("labDocument").map((doc) => {
+    const visit = [...labDocumentLinks(doc), via.get(keys.get(doc))]
+      .map((k) => visits.get(k))
+      .find((v) => v?.["Результат / статус"]);
+    const category = doc.therapyDocument
+      ? "Назначения"
+      : doc.reportDocument
+        ? "Заключения"
+        : "Бланки";
+    const text =
+      doc.Описание || visit?.["Результат / статус"] || doc["Тип даты"];
+    return {
+      doc,
+      title: doc.Название,
+      date: doc.Дата,
+      path: doc["Имя файла"],
+      ext: labMime[doc.fileMime],
+      category,
+      description: [
+        doc.Организация,
+        text.length > 160 ? text.slice(0, 157) + "…" : text,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  });
+  data.photo.forEach((x, i) =>
+    items.push({
+      x,
+      i,
+      title: "Фото дневника",
+      path: "photo-" + x.date + "-" + (i + 1) + ".jpg",
+      ext: "jpg",
+      date: x.date,
+      category: "Фотографии",
+      description: x.note || "Фото симптомов",
+    }),
+  );
+  const all = items.concat(folderFiles);
+  all.sort(
+    (a, b) =>
+      (oldestFirst ? 1 : -1) * a.date.localeCompare(b.date) ||
+      a.title.localeCompare(b.title, "ru"),
+  );
+  const search = field(main, "Поиск по документам", "search", fileQuery);
+  search.placeholder = "Название, описание или дата";
+  const tools = el("div");
+  tools.className = "row file-tools";
+  const filter = el("select", undefined, tools);
+  filter.setAttribute("aria-label", "Категория файлов");
+  for (const kind of new Set(["Все", ...all.map((x) => x.category)]))
+    el("option", kind, filter).value = kind;
+  if (!Array.from(filter.options).some((o) => o.value === fileFilter))
+    fileFilter = "Все";
+  filter.value = fileFilter;
+  const order = btn(
+    "",
+    () => {
+      oldestFirst = !oldestFirst;
+      draw();
+    },
+    tools,
+  );
+  const list = el("section");
+  list.className = "file-list";
+  function draw() {
+    order.textContent = oldestFirst ? "Сначала старые" : "Сначала новые";
+    list.replaceChildren();
+    const q = fileQuery.trim().toLowerCase();
+    const shown = all.filter(
+      (x) =>
+        (fileFilter === "Все" || fileFilter === x.category) &&
+        (!q ||
+          [x.path, x.title, x.description, x.date, shortDate(x.date)]
+            .join(" ")
+            .toLowerCase()
+            .includes(q)),
+    );
+    const status = el(
+      "p",
+      shown.length ? "Файлов · " + shown.length : "Файлы не найдены",
+      list,
+    );
+    status.setAttribute("role", "status");
+    let offset = 0;
+    function more() {
+      for (const item of shown.slice(offset, offset + 12)) {
+        const { doc, x, file, title, ext, date, category, description, path } =
+          item;
+        const card = el("article", undefined, list);
+        el(
+          "small",
+          shortDate(date) +
+            " · " +
+            category +
+            " · " +
+            ext.toUpperCase().slice(0, 12),
+          card,
+        );
+        el("strong", title, card);
+        el("p", description, card);
+        const buttons = el("div", undefined, card);
+        buttons.className = "row";
+        const photoDoc = x
+          ? {
+              Название: title,
+              Дата: date,
+              "Тип даты": description,
+              Организация: "Дневник",
+              "Имя файла": path,
+              fileMime: "image/jpeg",
+              fileData: x.image.split(",")[1],
+            }
+          : null;
+        btn(
+          "Посмотреть",
+          () =>
+            file ? projectPreview(item) : showLabDocument(doc || photoDoc),
+          buttons,
+        ).className = "primary";
+        btn(
+          "Скачать",
+          () =>
+            download(
+              path,
+              file || labDocumentBytes(doc || photoDoc),
+              "application/octet-stream",
+            ),
+          buttons,
+        );
+        if (x) photoCard(x, item.i, card);
+      }
+      offset += 12;
+      if (offset < shown.length) {
+        const next = btn(
+          "Показать ещё",
+          () => {
+            next.remove();
+            more();
+          },
+          list,
+        );
+      }
+    }
+    more();
+  }
+  search.oninput = () => {
+    fileQuery = search.value;
+    draw();
+  };
+  filter.onchange = () => {
+    fileFilter = filter.value;
+    draw();
+  };
+  draw();
 }
 function photoForm() {
   dirty = true;
@@ -2661,13 +3060,12 @@ function photoForm() {
     focusScreen();
   });
 }
-function photoCard(x, i) {
-  let a = el("article");
-  el("p", x.date + " · " + x.note, a);
+function photoCard(x, i, a) {
   if (/^data:image\/jpeg;base64,/.test(x.image)) {
     let im = el("img", undefined, a);
     im.src = x.image;
     im.alt = "Фото симптомов";
+    im.loading = "lazy";
   }
   btn(
     "Изменить описание",
