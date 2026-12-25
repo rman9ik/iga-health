@@ -697,12 +697,42 @@ function inboxPage() {
     active = () =>
       db === owner && !expired && !doctor && !local && root.isConnected;
   root.className = "intake";
+  // Keep originals accessible even while the main form is busy.
+  const early = el("section");
+  early.className = "intake";
+  early.hidden = true;
+  function showOriginals() {
+    if (!active()) return;
+    early.replaceChildren();
+    const items = queue().reverse().filter(item => item.status !== "cancelled");
+    early.hidden = !items.length;
+    if (!items.length) return;
+    el("h3", "Заявки · " + items.length, early);
+    el("p", "Подготовка продолжается. Оригиналы уже можно скачать.", early);
+    for (const item of items) {
+      const card = el("article", undefined, early);
+      el("small", new Date(item.created).toLocaleString("ru-RU", { timeZone: "Asia/Almaty" }), card);
+      for (const [i,p] of item.parts.entries()) {
+        const name = "IgA-" + item.ref + "-" + (i+1) + "." + labMime[p.mime];
+        const button = btn("Скачать " + name, async () => {
+          button.disabled = true;
+          try {
+            const bytes = await api.downloadLab(p.digest,p.mime);
+            if (active()) download(name,bytes,p.mime);
+          } catch {
+            if (active()) el("p","Не удалось скачать файл. Повторите попытку.",card);
+          } finally { button.disabled = false; }
+        },card);
+      }
+    }
+  }
   const api = cloud(owner.owner, auth, active);
   let state;
   let ai;
   let phone,
     phoneNotice = "";
   const drafts = new Map();
+  const freshImages = new Set();
   async function receivePhone() {
     phone = await api.phone().catch(() => null);
     if (!phone) return;
@@ -727,6 +757,7 @@ function inboxPage() {
             : f.added === 0 ? "С iPhone · новых однозначных значений нет. Проверьте документ." : "С iPhone",
         };
         await save([...state.info, item]);
+        if (mime.startsWith("image/")) freshImages.add(f.digest);
       }
       await api.phone("ack", f.digest);
     }
@@ -736,7 +767,8 @@ function inboxPage() {
     for (const item of queue()
       .filter(
         (x) =>
-          x.phone && !(x.serverChecked && x.status === "done") &&
+          x.phone && !(x.serverChecked && (x.status === "done" ||
+            (x.parts[0].mime !== "application/pdf" && !freshImages.has(x.parts[0].digest)))) &&
           (x.status === "pending" ||
             (x.status === "done" &&
               !x.clinic &&
@@ -753,10 +785,15 @@ function inboxPage() {
       check(active());
       const bytes = await api.downloadLab(p.digest, p.mime);
       const { recognize } = await import("./src/recognition.js");
-      const text = await recognize(
-        new Blob([bytes], { type: p.mime }),
-        true,
-      ).catch(() => ({ text: "" }));
+      let timer;
+      const text = await Promise.race([
+        recognize(new Blob([bytes], { type: p.mime }), true).catch(() => null),
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), 20000); }),
+      ]).finally(() => clearTimeout(timer));
+      if (!text) {
+        phoneNotice = "Распознавание не завершено. Оригиналы доступны в заявках.";
+        break;
+      }
       check(active());
       drafts.set(p.digest, text);
       if (existing || item.status === "done") {
@@ -977,11 +1014,13 @@ function inboxPage() {
     check(active());
     state = result;
     phoneNotice = "";
+    showOriginals();
     try {
       await receivePhone();
     } catch {
       phoneNotice = "Не все файлы с iPhone получены. Обновите очередь.";
     }
+    showOriginals();
     await fetchAI();
     try {
       await phoneDrafts();
@@ -1278,6 +1317,8 @@ function inboxPage() {
     }
   }
   function draw(message) {
+    early.hidden = true;
+    early.replaceChildren();
     root.replaceChildren();
     const panel = el("section", undefined, root);
     el("h3", "Облачный помощник", panel);
