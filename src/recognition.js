@@ -80,7 +80,29 @@ export function cleanText(s) {
     .join("\n")
     .trim();
 }
-export async function recognize(file) {
+export function describe(raw) {
+  return {
+    text: cleanText(raw),
+    source: /archimedes|архимедес/i.test(raw)
+      ? "Archimedes"
+      : /damumed|даму[ -]?мед/i.test(raw)
+        ? "Damumed"
+        : "Источник не определён",
+    kind: ticketPattern.test(raw)
+      ? "Талон"
+      : /результат.*исследован|референс|анализ мочи|нормативн.*величин/i.test(
+            raw,
+          )
+        ? "Анализы"
+        : /направление на/i.test(raw)
+          ? "Направление"
+          : /консультация|заключение врача/i.test(raw)
+            ? "Консультация"
+            : "Документ",
+  };
+}
+export async function recognize(file, details = false) {
+  const format = details ? describe : cleanText;
   const path = new URL("../vendor/", import.meta.url).href;
   let worker, doc, bitmap;
   async function scan(source) {
@@ -106,7 +128,7 @@ export async function recognize(file) {
       canvas
         .getContext("2d")
         .drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      return cleanText(await scan(canvas));
+      return format(await scan(canvas));
     }
     const pdf = await import("../vendor/pdf.js");
     pdf.GlobalWorkerOptions.workerSrc = path + "pdf.worker.js";
@@ -138,7 +160,7 @@ export async function recognize(file) {
       pages.push(s);
       page.cleanup();
     }
-    return cleanText(pages.join("\n\n"));
+    return format(pages.join("\n\n"));
   } finally {
     bitmap?.close();
     canvas.width = 0;

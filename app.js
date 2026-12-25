@@ -700,6 +700,159 @@ function inboxPage() {
   const api = cloud(owner.owner, auth, active);
   let state;
   let ai;
+  let phone,
+    phoneNotice = "";
+  const drafts = new Map();
+  async function receivePhone() {
+    phone = await api.phone().catch(() => null);
+    if (!phone) return;
+    for (const f of phone.files) {
+      check(active());
+      if (!queue().some((q) => q.parts.some((p) => p.digest === f.digest))) {
+        const mime = Object.keys(labMime).find((m) => labMime[m] === f.ext);
+        check(mime && /^[a-f0-9]{64}$/.test(f.digest));
+        const ref = crypto.randomUUID().slice(0, 12);
+        const item = {
+          kind: "intake-v1",
+          cloud: true,
+          phone: true,
+          ref,
+          parts: [{ digest: f.digest, mime }],
+          created: f.created,
+          updated: new Date().toISOString(),
+          status: "pending",
+          comment: "С iPhone",
+        };
+        await save([...state.info, item]);
+      }
+      await api.phone("ack", f.digest);
+    }
+  }
+  async function phoneDrafts() {
+    for (const item of queue()
+      .filter((x) => x.phone && x.status === "pending")
+      .reverse()) {
+      const p = item.parts[0];
+      if (ai?.jobs?.[p.digest] || drafts.has(p.digest)) continue;
+      check(active());
+      const bytes = await api.downloadLab(p.digest, p.mime);
+      const { recognize } = await import("./src/recognition.js");
+      const text = await recognize(
+        new Blob([bytes], { type: p.mime }),
+        true,
+      ).catch(() => ({ text: "" }));
+      check(active());
+      drafts.set(p.digest, text);
+      if (await planVisit(item, appointment(text.text))) return;
+    }
+  }
+  function phonePanel() {
+    const panel = el("details", undefined, root);
+    el("summary", "iPhone · Отправить в IgA", panel);
+    const status = el(
+      "p",
+      phone
+        ? phone.enabled
+          ? "Ключ активен"
+          : "Ключ не создан"
+        : "Нет связи с приёмником. Обновите очередь.",
+      panel,
+    );
+    if (!phone) return;
+    el(
+      "p",
+      "В «Командах» создайте «Отправить в IgA». В сведениях включите «На странице экспорта» для PDF и изображений. Добавьте «Получить содержимое URL» и «Показать результат».",
+      panel,
+    );
+    el(
+      "p",
+      "Метод POST · Тело запроса → Файл → Входные данные команды. Отправляйте по одному PDF, JPEG или PNG до 12 МБ. До 20 новых файлов за 24 часа.",
+      panel,
+    );
+    const url = project + "/functions/v1/iga-drop";
+    const address = field(panel, "URL", "text", url);
+    address.readOnly = true;
+    btn(
+      "Копировать URL",
+      () => navigator.clipboard.writeText(url).catch(() => address.select()),
+      panel,
+    );
+    el(
+      "p",
+      "В «Заголовки» добавьте Authorization. Скопируйте значение целиком вместе с Bearer. Оно даёт право загрузки. Не публикуйте команду. Замена отключит старый ключ.",
+      panel,
+    );
+    const out = el("div", undefined, panel);
+    let locked = false;
+    async function manage(enable) {
+      if (
+        locked ||
+        !active() ||
+        !confirm(
+          enable
+            ? "Создать ключ загрузки? Прежний перестанет работать."
+            : "Отозвать ключ загрузки?",
+        )
+      )
+        return;
+      locked = true;
+      out.replaceChildren();
+      try {
+        const token =
+          "iga_" +
+          Array.from(crypto.getRandomValues(new Uint8Array(32)), (x) =>
+            x.toString(16).padStart(2, "0"),
+          ).join("");
+        phone = await api.phone(
+          enable ? "rotate" : "revoke",
+          enable ? await sha(token) : null,
+        );
+        check(active() && phone.enabled === enable);
+        status.textContent = enable
+          ? "Ключ создан. Скопируйте сейчас, повторно он не показывается."
+          : "Ключ отозван";
+        if (enable) {
+          const secret = field(
+            out,
+            "Authorization",
+            "password",
+            "Bearer " + token,
+          );
+          secret.readOnly = true;
+          secret.autocomplete = "off";
+          btn(
+            "Копировать Authorization",
+            async () => {
+              try {
+                await navigator.clipboard.writeText(secret.value);
+                status.textContent =
+                  "Скопировано. Вставьте в заголовок команды.";
+              } catch {
+                secret.type = "text";
+                secret.select();
+              }
+            },
+            out,
+          );
+          btn("Скрыть ключ", () => out.replaceChildren(), out);
+          setTimeout(() => {
+            if (out.contains(secret)) out.replaceChildren();
+          }, 300000);
+        }
+      } catch {
+        status.textContent = "Изменение не подтверждено. Обновите очередь.";
+      } finally {
+        locked = false;
+      }
+    }
+    btn("Создать или заменить ключ", () => manage(true), panel);
+    btn("Отозвать ключ", () => manage(false), panel);
+    el(
+      "small",
+      "После отправки откройте AI-помощник или обновите очередь. Новые талоны с однозначной датой попадут в план. Остальные документы проверьте перед отправкой текста в OpenAI.",
+      panel,
+    );
+  }
   const queue = () => state.info.filter((x) => x.kind === "intake-v1");
   async function planVisit(item, visit) {
     if (
@@ -773,8 +926,19 @@ function inboxPage() {
     const result = await unpackDirectory(await privateRPC(owner, "directory"));
     check(active());
     state = result;
+    phoneNotice = "";
+    try {
+      await receivePhone();
+    } catch {
+      phoneNotice = "Не все файлы с iPhone получены. Обновите очередь.";
+    }
     await fetchAI();
-    // Loading existing documents must never schedule appointments.
+    try {
+      await phoneDrafts();
+    } catch {
+      phoneNotice =
+        "Не удалось подготовить все файлы с iPhone. Обновите очередь.";
+    }
   }
   async function save(info) {
     const packed = await encodeDirectory(info);
@@ -849,51 +1013,58 @@ function inboxPage() {
             : "Можно подготовить текст повторно.",
           section,
         );
-        btn(
-          "Подготовить текст",
-          async () => {
-            hint.textContent = "Читаем файл…";
-            try {
-              const buf = await api.downloadLab(p.digest, p.mime);
-              const text = await (
-                await import("./src/recognition.js")
-              )
-                .recognize(new Blob([buf], { type: p.mime }))
-                .catch(() => "");
-              check(active());
-              const input = field(
-                section,
-                "Удалите личные данные перед отправкой в OpenAI",
-                "textarea",
-                text,
-              );
-              btn(
-                "Текст проверен · отправить",
-                () =>
-                  run(async () => {
-                    check(
-                      safeForAI(input.value.trim()) &&
-                        cleanText(input.value).trim() === input.value.trim(),
-                    );
-                    const res = await api.analyze({
-                      action: "start",
-                      d: p.digest,
-                      text: input.value.trim(),
-                    });
-                    await load();
-                    return res.status === "budget"
-                      ? "Месячный бюджет исчерпан"
-                      : "Проверьте результат в очереди";
-                  }),
-                section,
-              );
-              hint.textContent = "";
-            } catch {
-              hint.textContent = "Не удалось открыть оригинал.";
-            }
-          },
-          section,
-        );
+        const draft = drafts.get(p.digest);
+        if (draft)
+          el(
+            "strong",
+            [draft.source, draft.kind].filter(Boolean).join(" · "),
+            section,
+          );
+        const prepare = async () => {
+          hint.textContent = "Читаем файл…";
+          try {
+            const buf = draft ? null : await api.downloadLab(p.digest, p.mime);
+            const text = draft
+              ? draft.text
+              : await (
+                  await import("./src/recognition.js")
+                )
+                  .recognize(new Blob([buf], { type: p.mime }))
+                  .catch(() => "");
+            check(active());
+            const input = field(
+              section,
+              "Удалите личные данные перед отправкой в OpenAI",
+              "textarea",
+              text,
+            );
+            btn(
+              "Текст проверен · отправить",
+              () =>
+                run(async () => {
+                  check(
+                    safeForAI(input.value.trim()) &&
+                      cleanText(input.value).trim() === input.value.trim(),
+                  );
+                  const res = await api.analyze({
+                    action: "start",
+                    d: p.digest,
+                    text: input.value.trim(),
+                  });
+                  await load();
+                  return res.status === "budget"
+                    ? "Месячный бюджет исчерпан"
+                    : "Проверьте результат в очереди";
+                }),
+              section,
+            );
+            hint.textContent = "";
+          } catch {
+            hint.textContent = "Не удалось открыть оригинал.";
+          }
+        };
+        if (draft) prepare();
+        else btn("Подготовить текст", prepare, section);
       }
       if (job?.status === "failed")
         el(
@@ -1076,6 +1247,8 @@ function inboxPage() {
       meter.value = ai.spent;
       meter.style.width = "100%";
     }
+    phonePanel();
+    if (phoneNotice) el("p", phoneNotice, root);
     const box = el("section", undefined, root);
     box.className = "intake-upload";
     el("h3", "Новый документ", box);

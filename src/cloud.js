@@ -147,6 +147,13 @@ export function cloud(owner, auth, active) {
   return {
     decode,
     downloadLab,
+    async phone(op = "list", arg = null) {
+      return request("/rest/v1/rpc/iga_drop_owner", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ op, arg }),
+      });
+    },
     async analyze(input) {
       return request("/functions/v1/iga-intake", {
         method: "POST",
