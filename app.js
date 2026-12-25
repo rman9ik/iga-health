@@ -899,7 +899,7 @@ function inboxPage() {
     btn("Отозвать ключ", () => manage(false), panel);
     el(
       "small",
-      "Новые PDF с iPhone проверяются при загрузке без отправки в OpenAI. Распознанные числовые результаты появятся на графиках после синхронизации. Повторы пропускаются. Фото, сканы и остальные строки проверьте вручную.",
+      "Сервер проверяет PDF с текстом и отдельные фото анализа мочи Archimedes без отправки в OpenAI. Для фото поддерживаются только pH и плотность при совпадении шаблона. Сверьте графики после синхронизации и проверьте остальные строки вручную.",
       panel,
     );
   }
@@ -5239,12 +5239,13 @@ function showLabSources(point, documents, report = false) {
   const target = db;
   if (!doctor && !local && !expired && auth && target && /^[a-f0-9]{64}$/.test(point.phoneDigest)) {
     const active = () => db === target && !doctor && !local && !expired;
-    btn("Скачать исходный PDF с iPhone", () => run(async () => {
+    const ext = ["jpg", "png"].includes(point.phoneExt) ? point.phoneExt : "pdf";
+    btn("Скачать оригинал с iPhone · " + ext.toUpperCase(), () => run(async () => {
       check(active());
-      const mime = "application/pdf";
+      const mime = Object.keys(labMime).find((m) => labMime[m] === ext);
       const bytes = await cloud(target.owner, auth, active).downloadLab(point.phoneDigest, mime);
       check(active());
-      download("IgA-" + point["Дата"] + ".pdf", bytes, mime);
+      download("IgA-" + point["Дата"] + "." + ext, bytes, mime);
       return false;
     }), dialog);
   } else if (!report && !documents.length)
