@@ -3097,6 +3097,8 @@ function doctorTimeline(card, row, save) {
   const panel = el("details", undefined, card);
   panel.className = "doctor-timeline";
   const ids = visitLinks(row);
+  for (const [id, item] of historyRows())
+    if (item.consultDoctor && item.consultDoctor === row["ФИО врача"]) ids.add(id);
   el("summary", "История консультаций и назначений · " + ids.size, panel);
   const body = el("div", undefined, panel);
   panel.ontoggle = () => {
@@ -3142,6 +3144,8 @@ function doctorTimeline(card, row, save) {
       const related = files.get(x) || [];
       const sources = [x, ...related];
       if (!x.labDocument) el("strong", title(x), box);
+      if (x.consultDoctor && x.phoneDigest && !doctor)
+        btn("Оригинал с iPhone", () => showLabSources(x, [], true), box);
       for (const source of sources) {
         if (source.labDocument) continue;
         if (source !== x) el("strong", title(source), box);
@@ -4120,6 +4124,20 @@ function prescriptionSources(card, group) {
 }
 function therapyPlan() {
   const date = today();
+  const past = [...historyRows().values()].filter(r => r.consultDoctor ||
+    /план лечения на дату осмотра/i.test(r["Источник / рекомендации"] || ""))
+    .sort((a,b) => b.Дата.localeCompare(a.Дата));
+  if (past.length) {
+    const box = el("details", "");
+    el("summary", "Назначения из консультаций · история", box);
+    for (const record of past) {
+      const card = el("article", "", box);
+      el("strong", shortDate(record.Дата) + " · " + record["Обследование / врач"], card);
+      el("p", record["Результат / статус"], card);
+      el("p", record["Источник / рекомендации"], card);
+      reportButtons(record, card);
+    }
+  }
   const disputed = new Set(rows.filter(blocked).map((r) => r.key));
   const tracked = plans();
   const groups = new Map();
@@ -4645,7 +4663,7 @@ function records(key, fields) {
     for (const [name, value] of Object.entries(x))
       if (
         value &&
-        !(key === "lab" && ["Дата", "Обследование / врач"].includes(name))
+        !(key === "lab" && ["Дата", "Обследование / врач", "consultDoctor", "phoneExt", "phoneDigest"].includes(name))
       )
         el("p", name + ": " + value, card);
     btn("Изменить", () => recordForm(key, fields, x), card);
@@ -4675,6 +4693,8 @@ function reportButtons(record, card) {
   const { key, links, linked } = reportSources(record);
   const bar = el("div", undefined, card);
   bar.className = "report-files";
+  if (record.phoneDigest && !doctor)
+    btn("Оригинал с iPhone", () => showLabSources(record, [], true), bar);
   for (const doc of linked)
     btn(
       "Открыть " +
@@ -4697,7 +4717,7 @@ function reportButtons(record, card) {
       bar,
     );
   }
-  if (!linked.length) el("small", "Оригинал не прикреплён", bar);
+  if (!linked.length && !record.phoneDigest) el("small", "Оригинал не прикреплён", bar);
   if (!key || rows.some((r) => r.key === key && blocked(r))) return;
   btn("Прикрепить документ", () => showLabSources(record, linked, true), bar);
 }
