@@ -80,14 +80,151 @@ export function cleanText(s) {
     .join("\n")
     .trim();
 }
+// Build a new payload from known labels. Never forward a source line or a document identifier.
+export function labFields(raw) {
+  const s = raw.normalize("NFKC").replace(/\s+/g, " ");
+  if (
+    ticketPattern.test(s) ||
+    /отмен[её]н|аннулир|предварительн|не выполнен|не готов/iu.test(s)
+  )
+    return "";
+  const tests = [
+    ...s.matchAll(/(?<![\p{L}\d])[BВ]\d{2}\.\d{3}\.\d{3}(?!\d)/giu),
+  ];
+  if (
+    tests.length === 1 &&
+    /[BВ]03\.103\.003\s+Обнаружение скрытой крови в кале/iu.test(s)
+  ) {
+    const values = [
+      ...s.matchAll(
+        /скрытая кровь\s*\(экспресс[- ]метод\)\s+(отрицательно|положительно)(?=\s|$)/giu,
+      ),
+    ];
+    if (
+      values.length !== 1 ||
+      (/положительно/iu.test(s) && /отрицательно/iu.test(s))
+    )
+      return "";
+    return (
+      "Анализ кала. Скрытая кровь (экспресс-метод): " +
+      (values[0][1].toLowerCase() === "отрицательно"
+        ? "отрицательно"
+        : "положительно") +
+      "."
+    );
+  }
+  if (
+    /анализ мочи/iu.test(s) &&
+    /физико-химические свойства/iu.test(s) &&
+    /микроскопическое исследование/iu.test(s)
+  ) {
+    const fields = [];
+    for (const [label, re] of [
+      [
+        "Относительная плотность",
+        /относительная плотность\s+(1[0-1]\d{2})(?=\s)/giu,
+      ],
+      ["pH", /р[нh] реакция\s+([4-9](?:[.,]\d)?)(?=\s)/giu],
+      [
+        "Белок на анализаторе",
+        /белок на анализаторе\s+\+\s*\((\d[.,]\d{1,3})\)\s+отрицательно\s+г\/л/giu,
+      ],
+      [
+        "Лейкоциты",
+        /лейкоциты\s+(\d{1,3}\s*[-–]\s*\d{1,3})\s+\d+\s*[-–]\s*\d+\s+в поле зр/giu,
+      ],
+      [
+        "Эритроциты неизменённые",
+        /эритроциты неизмен[её]нные\s+(\d{1,3}\s*[-–]\s*\d{1,3})\s+отсутствуют\s+в поле зр/giu,
+      ],
+      [
+        "Эритроциты изменённые",
+        /эритроциты измен[её]нные\s+(\d{1,3}\s*[-–]\s*\d{1,3})\s+отсутствуют\s+в поле зр/giu,
+      ],
+    ]) {
+      const matches = [...s.matchAll(re)];
+      if (matches.length > 1) return "";
+      if (matches.length)
+        fields.push(
+          label +
+            ": " +
+            matches[0][1] +
+            (label.startsWith("Белок")
+              ? " г/л"
+              : label.endsWith("ты") || label.startsWith("Эритро")
+                ? " в поле зрения"
+                : ""),
+        );
+    }
+    return fields.length >= 3
+      ? "Общий анализ мочи. Только распознанные показатели:\n" +
+          fields.join("\n")
+      : "";
+  }
+  const allowed = new Map([
+    ["креатинин", "мкмоль/л"],
+    ["глюкоза", "ммоль/л"],
+    ["мочевина", "ммоль/л"],
+    ["гемоглобин", "г/л"],
+    ["альбумин", "г/л"],
+    ["калий", "ммоль/л"],
+    ["натрий", "ммоль/л"],
+    ["с-реактивный белок", "мг/л"],
+  ]);
+  const rows = new Map();
+  for (const line of raw.normalize("NFKC").split(/\r?\n/)) {
+    const m = line
+      .trim()
+      .toLowerCase()
+      .match(
+        /^([а-яё-]+)\s*:?\s+(\d{1,4}(?:[.,]\d{1,3})?)\s+(мкмоль\/л|ммоль\/л|мг\/л|г\/л)$/u,
+      );
+    if (!m || allowed.get(m[1]) !== m[3]) continue;
+    if (rows.has(m[1])) return "";
+    rows.set(
+      m[1],
+      m[1] + ": " + m[2].replace(",", ".") + " " + allowed.get(m[1]),
+    );
+  }
+  if (
+    !rows.size ||
+    !/(анализ крови|биохимия крови)/iu.test(s) ||
+    /моч[аиуе]|кал[ае] |предыдущ/iu.test(s)
+  )
+    return "";
+  return "Анализ крови. Распознанные строки:\n" + [...rows.values()].join("\n");
+}
 export function describe(raw) {
+  const flat = raw.normalize("NFKC").replace(/\s+/g, " ");
+  const clinic =
+    /городская поликлиника\s*(?:no|n|№)\s*1(?!\d).{0,100}города Алматы/iu.test(
+      flat,
+    );
+  const arch = /archimedes|архимедес/i.test(flat);
+  const dates = [
+    ...new Set(
+      [...flat.matchAll(/(?<!\d)(\d\d)\.(\d\d)\.(20\d\d)\s+\d\d:\d\d/g)].map(
+        (m) => m[3] + "-" + m[2] + "-" + m[1],
+      ),
+    ),
+  ];
   return {
+    automatic: clinic !== arch ? labFields(raw) : "",
+    day:
+      dates.length === 1 &&
+      Number.isFinite(Date.parse(dates[0])) &&
+      new Date(dates[0]).toISOString().startsWith(dates[0])
+        ? dates[0]
+        : "",
     text: cleanText(raw),
-    source: /archimedes|архимедес/i.test(raw)
-      ? "Archimedes"
-      : /damumed|даму[ -]?мед/i.test(raw)
-        ? "Damumed"
-        : "Источник не определён",
+    source:
+      clinic && !arch
+        ? "Городская поликлиника № 1 · Алматы"
+        : arch && !clinic
+          ? "Archimedes"
+          : /damumed|даму[ -]?мед/i.test(raw)
+            ? "Damumed"
+            : "Источник не определён",
     kind: ticketPattern.test(raw)
       ? "Талон"
       : /результат.*исследован|референс|анализ мочи|нормативн.*величин/i.test(

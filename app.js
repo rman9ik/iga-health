@@ -729,11 +729,24 @@ function inboxPage() {
     }
   }
   async function phoneDrafts() {
+    let started = false;
     for (const item of queue()
-      .filter((x) => x.phone && x.status === "pending")
+      .filter(
+        (x) =>
+          x.phone &&
+          (x.status === "pending" ||
+            (x.status === "done" &&
+              !x.clinic &&
+              x.parts[0].mime === "application/pdf")),
+      )
       .reverse()) {
       const p = item.parts[0];
-      if (ai?.jobs?.[p.digest] || drafts.has(p.digest)) continue;
+      const existing = ai?.jobs?.[p.digest];
+      if (
+        (existing && (item.clinic || existing.status !== "ready")) ||
+        drafts.has(p.digest)
+      )
+        continue;
       check(active());
       const bytes = await api.downloadLab(p.digest, p.mime);
       const { recognize } = await import("./src/recognition.js");
@@ -743,8 +756,42 @@ function inboxPage() {
       ).catch(() => ({ text: "" }));
       check(active());
       drafts.set(p.digest, text);
+      if (existing || item.status === "done") {
+        if (text.source && text.source !== "Источник не определён") {
+          await save(
+            state.info.map((x) =>
+              x.ref === item.ref ? { ...x, clinic: text.source } : x,
+            ),
+          );
+        }
+        continue;
+      }
       if (await planVisit(item, appointment(text.text))) return;
+      if (
+        text.automatic &&
+        ai?.configured &&
+        safeForAI(text.automatic) &&
+        item.parts.length === 1
+      ) {
+        const updated = {
+          ...item,
+          clinic: text.source,
+          sampleDay: text.day,
+          autoFields: text.automatic,
+          updated: new Date().toISOString(),
+        };
+        await save(state.info.map((x) => (x.ref === item.ref ? updated : x)));
+        check(active());
+        const res = await api.analyze({
+          action: "start",
+          d: p.digest,
+          text: text.automatic,
+        });
+        started = true;
+        if (res.status === "budget") break;
+      }
     }
+    if (started) await fetchAI();
   }
   function phonePanel() {
     const panel = el("details", undefined, root);
@@ -849,7 +896,7 @@ function inboxPage() {
     btn("Отозвать ключ", () => manage(false), panel);
     el(
       "small",
-      "После отправки откройте AI-помощник или обновите очередь. Новые талоны с однозначной датой попадут в план. Остальные документы проверьте перед отправкой текста в OpenAI.",
+      "Откройте AI-помощник или обновите очередь. Талоны с однозначной датой попадут в план. Для знакомых бланков анализов в OpenAI автоматически передаются только распознанные показатели. Остальные документы требуют проверки.",
       panel,
     );
   }
@@ -1111,8 +1158,18 @@ function inboxPage() {
         "Сверьте с оригиналом. Текст записи и выбранные показатели будут видны допущенным читателям. Файл остаётся закрытым.",
         details,
       );
-      const date = field(details, "Дата документа или забора", "date", r.date);
-      const title = field(details, "Название / врач", "text", r.title);
+      const date = field(
+        details,
+        "Дата документа или забора",
+        "date",
+        item.sampleDay || r.date,
+      );
+      const title = field(
+        details,
+        "Название / врач",
+        "text",
+        [r.title, item.clinic].filter(Boolean).join(" · "),
+      );
       const summary = field(
         details,
         "Сведения из документа",
@@ -1267,7 +1324,7 @@ function inboxPage() {
     note.maxLength = 300;
     el(
       "small",
-      "Оригиналы остаются в личном хранилище. Для анализа в OpenAI API отправляется только проверенный вами текст. Комментарий остаётся в дневнике. Сохранённые медицинские записи видны допущенным читателям.",
+      "Оригиналы остаются в личном хранилище. Для файлов из команды iPhone распознанные по шаблону показатели передаются в OpenAI автоматически. В остальных случаях проверьте текст. Сохранённые медицинские записи видны допущенным читателям.",
       box,
     );
     const status = el("p", message || "", box);
@@ -1465,6 +1522,26 @@ function inboxPage() {
             : "Облачная заявка"
           : labels[item.status];
       el("strong", label + " · " + item.ref, card);
+      if (item.clinic && !item.autoFields) el("p", item.clinic, card);
+      if (item.autoFields) {
+        el(
+          "p",
+          [item.clinic, item.sampleDay && shortDate(item.sampleDay)]
+            .filter(Boolean)
+            .join(" · "),
+          card,
+        );
+        el(
+          "small",
+          "Поля для автоматического анализа · " + item.autoFields,
+          card,
+        );
+        el(
+          "small",
+          "Сверьте дату и полноту результата с оригиналом перед записью.",
+          card,
+        );
+      }
       el(
         "small",
         new Date(item.created).toLocaleString("ru-RU", {
