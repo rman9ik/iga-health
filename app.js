@@ -1909,6 +1909,97 @@ async function readDoctor() {
     close();
   }
 }
+function insuranceSources(card, docs) {
+  if (!docs?.length) return;
+  const group = el("section", undefined, card);
+  group.className = "insurance-files";
+  el("h4", "Документы ДМС · " + docs.length, group);
+  for (const d of docs) {
+    const item = el("details", undefined, group);
+    el("summary", d.title, item);
+    const excel = d.name.endsWith(".xlsx");
+    btn(
+      "Скачать оригинал · " + (excel ? "Excel" : "Word"),
+      () =>
+        download(
+          d.name,
+          Uint8Array.from(atob(d.body), (c) => c.charCodeAt(0)),
+          excel
+            ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+      item,
+    );
+    if (excel)
+      el(
+        "p",
+        "Адреса и услуги из таблицы доступны во вкладке «Клиники».",
+        item,
+      );
+    else for (const line of d.lines) el("p", line, item);
+  }
+}
+async function encodeDirectory(info) {
+  const data = new Uint8Array(
+    await new Response(
+      new Blob([JSON.stringify(info)])
+        .stream()
+        .pipeThrough(new CompressionStream("gzip")),
+    ).arrayBuffer(),
+  );
+  let raw = "";
+  for (let i = 0; i < data.length; i += 16384)
+    raw += String.fromCharCode(...data.subarray(i, i + 16384));
+  return [{ kind: "directory-v1", content: btoa(raw) }];
+}
+async function unpackDirectory(state) {
+  const info = [];
+  for (const entry of state.info) {
+    if (entry.kind !== "directory-v1") {
+      info.push(entry);
+      continue;
+    }
+    const bytes = Uint8Array.from(atob(entry.content), (c) => c.charCodeAt(0));
+    const stream = new Blob([bytes])
+      .stream()
+      .pipeThrough(new DecompressionStream("gzip"));
+    info.push(...(await new Response(stream).json()));
+  }
+  return { ...state, info };
+}
+async function checkDirectory(items) {
+  check(Array.isArray(items) && items.length > 0 && items.length < 5000);
+  for (const row of items) {
+    check(
+      ["ДМС", "Клиники", "Врачи"].includes(row.kind) &&
+        !!row[privateFields[row.kind][0]],
+    );
+    for (const [name, val] of Object.entries(row)) {
+      if (name === "documents") {
+        check(row.kind === "ДМС" && Array.isArray(val));
+        for (const doc of val) {
+          check(
+            /^[^/\\]+\.(docx|xlsx)$/.test(doc.name) &&
+              typeof doc.title === "string" &&
+              Array.isArray(doc.lines) &&
+              doc.lines.every((x) => typeof x === "string"),
+          );
+          const bytes = Uint8Array.from(atob(doc.body), (c) => c.charCodeAt(0));
+          check(
+            bytes[0] === 80 &&
+              bytes[1] === 75 &&
+              (await sha(bytes)) === doc.sha,
+          );
+        }
+      } else
+        check(
+          typeof val === "string" &&
+            (name === "kind" || privateFields[row.kind].includes(name)),
+        );
+    }
+  }
+}
+
 const privateFields = {
   Профиль: [
     "ФИО",
@@ -1924,11 +2015,19 @@ const privateFields = {
   ],
   ДМС: [
     "Страховая компания",
+    "Номер карты",
+    "Номер договора",
+    "Страхователь",
     "Номер полиса",
     "Начало действия",
     "Окончание действия",
     "Телефон страховой",
     "Координатор",
+    "Часы работы координатора",
+    "Ассистанс",
+    "Алматы · круглосуточно",
+    "Астана · круглосуточно",
+    "Регионы РК",
     "Программа",
     "Лимиты и франшиза",
     "Условия и покрытие",
@@ -1938,6 +2037,8 @@ const privateFields = {
   ],
   Клиники: [
     "Название клиники",
+    "Регион",
+    "Источник",
     "Адрес",
     "Телефон",
     "Электронная почта",
@@ -1978,13 +2079,94 @@ function privatePage(profile = false) {
     content.replaceChildren();
     el("p", "Загрузка…", content);
     try {
-      state = await privateRPC(owner, section);
+      state = await unpackDirectory(await privateRPC(owner, section));
       show();
     } catch {
       content.replaceChildren();
       el("p", "Не удалось загрузить данные. Проверьте соединение.", content);
       btn("Повторить", load, content);
     }
+  }
+  async function saveDirectory(info) {
+    const payload = profile ? info : await encodeDirectory(info);
+    const result = await privateRPC(owner, section, "save", {
+      rev: state.rev,
+      info: payload,
+    });
+    const restored = await unpackDirectory(result);
+    check(same(info, restored.info));
+    state = restored;
+    show();
+  }
+  function importer() {
+    const panel = el("details", undefined, content);
+    el("summary", "Импорт справочника ДМС", panel);
+    const input = field(panel, "Пакет справочника", "file");
+    input.accept = ".json";
+    const review = el("div", undefined, panel);
+    input.onchange = async () => {
+      review.replaceChildren();
+      try {
+        const file = input.files[0];
+        if (!file) return;
+        check(file.size < 4000000);
+        const incoming = JSON.parse(await file.text());
+        await checkDirectory(incoming);
+        const identity = (r) =>
+          JSON.stringify([
+            r.kind,
+            r[privateFields[r.kind][0]],
+            r.Регион,
+            r.Адрес,
+            r["Номер договора"],
+            r["Номер полиса"],
+          ]).toLowerCase();
+        const seen = new Set(state.info.map(identity));
+        const additions = incoming.filter((r) => {
+          const k = identity(r);
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+        const info = [...state.info, ...additions];
+        const packed = await encodeDirectory(info);
+        check(packed[0].content.length < 520000);
+        el(
+          "p",
+          "Новых карточек · " +
+            additions.length +
+            " · документов · " +
+            additions.reduce((n, x) => n + (x.documents?.length || 0), 0) +
+            " · пропущено совпадений · " +
+            (incoming.length - additions.length),
+          review,
+        );
+        el(
+          "small",
+          "Только для владельца. Существующие карточки сохранятся.",
+          review,
+        );
+        if (additions.length)
+          btn(
+            "Добавить в личный справочник",
+            async () => {
+              content.inert = true;
+              try {
+                await saveDirectory(info);
+              } catch {
+                review.textContent =
+                  "Не удалось подтвердить сохранение. Загрузите раздел заново.";
+              } finally {
+                content.inert = false;
+              }
+            },
+            review,
+          );
+      } catch {
+        review.textContent =
+          "Проверьте формат пакета, размер и целостность файлов.";
+      }
+    };
   }
   function clinics() {
     return [
@@ -2000,6 +2182,7 @@ function privatePage(profile = false) {
     if (!content.isConnected) return;
     dirty = false;
     content.replaceChildren();
+    let city, direct;
     if (!profile) {
       const bar = el("div", undefined, content);
       bar.className = "directory-tabs";
@@ -2014,6 +2197,25 @@ function privatePage(profile = false) {
           bar,
         );
         button.setAttribute("aria-pressed", String(label === kind));
+      }
+      if (kind === "Клиники") {
+        city = el("select", undefined, content);
+        city.setAttribute("aria-label", "Регион");
+        city.add(new Option("Все регионы", ""));
+        for (const name of [
+          ...new Set(
+            state.info
+              .filter((r) => r.kind === kind)
+              .map((r) => r.Регион)
+              .filter(Boolean),
+          ),
+        ].sort((a, b) => a.localeCompare(b, "ru")))
+          city.add(new Option(name, name));
+        direct = field(content, "Только прямой доступ", "checkbox");
+        city.onchange = direct.onchange = () => {
+          dirty = false;
+          draw();
+        };
       }
       const search = field(content, "Поиск", "search", query);
       search.placeholder = "Название, адрес, врач или телефон";
@@ -2033,55 +2235,91 @@ function privatePage(profile = false) {
       ).className = "primary";
     }
     const list = el("div", undefined, content);
+    if (kind === "ДМС") importer();
     function draw() {
       list.replaceChildren();
-      const filtered = state.info.filter(
-        (r) =>
-          r.kind === kind &&
-          Object.values(r)
-            .join(" ")
-            .toLowerCase()
-            .includes(query.trim().toLowerCase()),
-      );
+      const words = query.toLowerCase().trim().split(/\s+/);
+      const filtered = state.info.filter((r) => {
+        if (
+          r.kind !== kind ||
+          (city?.value && city.value !== r.Регион) ||
+          (direct?.checked && !r["Условия ДМС"]?.includes("прямого доступа"))
+        )
+          return false;
+        const text = privateFields[kind]
+          .map((k) => r[k])
+          .join(" ")
+          .toLowerCase();
+        return words.every(
+          (w) =>
+            text.includes(w) ||
+            (/^\d{4,}$/.test(w) &&
+              String(r.Телефон || "")
+                .replace(/\D/g, "")
+                .includes(w)),
+        );
+      });
+      if (kind === "Клиники") el("p", "Найдено · " + filtered.length, list);
       if (!filtered.length) {
         if (profile)
           btn("Заполнить профиль", () => edit(), list).className = "primary";
         else
           el("p", query ? "Совпадений нет" : "Здесь пока нет записей.", list);
       }
-      for (const r of filtered) {
-        const card = el("article", undefined, list);
-        for (const [i, name] of privateFields[kind].entries()) {
-          const val = r[name];
-          if (!val) continue;
-          if (!i) {
-            el("h3", val, card);
-            continue;
+      let cursor = 0;
+      function more() {
+        for (const r of filtered.slice(cursor, cursor + 20)) {
+          const card = el("article", undefined, list);
+          for (const [i, name] of privateFields[kind].entries()) {
+            const val = r[name];
+            if (!val) continue;
+            if (!i) {
+              el("h3", val, card);
+              if (r.kind === "ДМС") insuranceSources(card, r.documents);
+              continue;
+            }
+            const line = el("div", undefined, card);
+            el("small", name, line);
+            if (
+              /Телефон|Координатор|круглосуточно|Регионы РК/.test(name) &&
+              val.split("\n").every((s) => /^\+?[0-9 ()-]{3,30}$/.test(s))
+            ) {
+              for (const phone of val.split("\n"))
+                el("a", phone, line).href =
+                  "tel:" + phone.replace(/[^+0-9]/g, "");
+            } else if (
+              name === "Электронная почта" &&
+              /^[^\s?]+@[^\s?]+$/.test(val)
+            ) {
+              el("a", val, line).href =
+                "mailto:" + encodeURIComponent(val).replace("%40", "@");
+            } else
+              el(
+                "span",
+                /^\d{4}-\d\d-\d\d$/.test(val) ? shortDate(val) : val,
+                line,
+              );
           }
-          const line = el("div", undefined, card);
-          el("small", name, line);
-          if (/Телефон/.test(name) && /^\+?[0-9 ()-]{3,30}$/.test(val)) {
-            el("a", val, line).href = "tel:" + val.replace(/[^+0-9]/g, "");
-          } else if (
-            name === "Электронная почта" &&
-            /^[^\s?]+@[^\s?]+$/.test(val)
-          ) {
-            el("a", val, line).href =
-              "mailto:" + encodeURIComponent(val).replace("%40", "@");
-          } else
-            el(
-              "span",
-              /^\d{4}-\d\d-\d\d$/.test(val) ? shortDate(val) : val,
-              line,
-            );
+          btn(
+            profile ? "Изменить профиль" : "Редактировать",
+            () => edit(r),
+            card,
+          );
         }
-        btn(
-          profile ? "Изменить профиль" : "Редактировать",
-          () => edit(r),
-          card,
-        );
+        cursor += 20;
+        if (cursor < filtered.length) {
+          const button = btn(
+            "Показать ещё · " + (filtered.length - cursor),
+            () => {
+              button.remove();
+              more();
+            },
+            list,
+          );
+        }
       }
-      if (kind === "Клиники") {
+      more();
+      if (kind === "Клиники" && !city?.value && !direct?.checked) {
         const known = clinics().filter(
           (c) =>
             !state.info.some(
@@ -2116,15 +2354,17 @@ function privatePage(profile = false) {
         "Окончание действия",
       ].includes(name)
         ? "date"
-        : name.includes("Телефон")
-          ? "tel"
-          : name === "Электронная почта"
-            ? "email"
-            : /Условия|Исключения|Примечания|согласовать|Лимиты|Аллергии/.test(
-                  name,
-                )
-              ? "textarea"
-              : "text";
+        : ["Телефон", "Регионы РК"].includes(name)
+          ? "textarea"
+          : name.includes("Телефон")
+            ? "tel"
+            : name === "Электронная почта"
+              ? "email"
+              : /Условия|Исключения|Примечания|согласовать|Лимиты|Аллергии/.test(
+                    name,
+                  )
+                ? "textarea"
+                : "text";
       const input = field(
         form,
         name,
@@ -2150,11 +2390,7 @@ function privatePage(profile = false) {
     async function write(info) {
       content.inert = true;
       try {
-        state = await privateRPC(owner, section, "save", {
-          rev: state.rev,
-          info,
-        });
-        show();
+        await saveDirectory(info);
       } catch {
         error.textContent =
           "Не сохранено. Проверьте сеть. Если данные изменены на другом устройстве, откройте раздел заново.";
@@ -2173,7 +2409,7 @@ function privatePage(profile = false) {
       );
     form.onsubmit = (e) => {
       e.preventDefault();
-      const row = { kind };
+      const row = { ...old, kind };
       for (const [name, input] of Object.entries(inputs))
         row[name] = input.value.trim();
       if (!row[privateFields[kind][0]]) return;

@@ -1,3 +1,12 @@
+.directory { min-width:0; overflow-wrap:anywhere; }
+.directory > select { display:block; width:100%; max-width:100%; min-width:0; margin-top:10px; }
+.directory button, .directory input { max-width:100%; min-width:0; }
+.directory article div > a { display:block; width:fit-content; padding:8px 0; }
+.insurance-files { background:var(--bg); border-radius:14px; padding:12px; }
+.insurance-files h4 { margin:0 0 8px; }
+.insurance-files details { margin:0; border-top:1px solid var(--line); }
+.insurance-files summary { padding:12px 0; cursor:pointer; color:var(--accent); }
+.insurance-files p { white-space:pre-wrap; }
 .directory-tabs { display:flex; gap:4px; padding:4px; border-radius:16px; background:var(--line); }
 .directory-tabs button { flex:1; border:none; background:transparent; padding:8px 4px; font-weight:600; }
 .directory-tabs button[aria-pressed=true] { background:var(--card); color:var(--accent); }
