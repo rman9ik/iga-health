@@ -1,4 +1,5 @@
 import { AuthClient, qrcode } from "./vendor/auth.js";
+import { appointment, cleanText } from "./src/recognition.js";
 import { project, publishable } from "./src/config.js";
 import { openDiary } from "./src/db.js";
 import { sync, cloud } from "./src/cloud.js";
@@ -700,6 +701,59 @@ function inboxPage() {
   let state;
   let ai;
   const queue = () => state.info.filter((x) => x.kind === "intake-v1");
+  async function planVisit(item, visit) {
+    if (
+      !visit ||
+      visit.day < today() ||
+      item.status !== "pending" ||
+      item.parts.length !== 1
+    )
+      return false;
+    const key =
+      "lab:visit_" +
+      (await sha(new TextEncoder().encode(visit.day + "|" + visit.title)));
+    const current = await owner.all();
+    check(active());
+    if (
+      !current.some(
+        (x) =>
+          x.key === key ||
+          x.value?.appointmentRef === item.ref ||
+          (x.value?.labPlan &&
+            x.value.Срок === visit.day &&
+            x.value.Анализы === visit.title),
+      )
+    ) {
+      const value = {
+        labPlan: true,
+        Дата: today(),
+        Срок: visit.day,
+        Анализы: visit.title,
+        Периодичность: "",
+        "Последняя сдача": "",
+        "Источник / примечание": "Талон · " + item.ref,
+        appointmentRef: item.ref,
+      };
+      await owner.put([change(undefined, key, value)], current);
+      schedule();
+    }
+    check(active());
+    await save(
+      state.info.map((x) =>
+        x.ref === item.ref
+          ? {
+              ...x,
+              status: "done",
+              updated: new Date().toISOString(),
+              result:
+                "Талон учтён · " + visit.title + " · " + shortDate(visit.day),
+            }
+          : x,
+      ),
+    );
+    await refresh(owner, true);
+    return true;
+  }
   async function fetchAI() {
     const ids = queue()
       .filter((x) => x.cloud && x.status !== "cancelled")
@@ -720,6 +774,15 @@ function inboxPage() {
     check(active());
     state = result;
     await fetchAI();
+    for (const item of queue()) {
+      if (item.status !== "pending" || item.parts.length !== 1) continue;
+      const r = ai?.jobs?.[item.parts[0].digest]?.result;
+      if (r?.kind !== "Консультация" || r.question?.trim() || r.points?.length)
+        continue;
+      const visit = appointment(r.summary);
+      if (visit && visit.day === r.date && (await planVisit(item, visit)))
+        return;
+    }
   }
   async function save(info) {
     const packed = await encodeDirectory(info);
@@ -816,7 +879,11 @@ function inboxPage() {
                 "Текст проверен · отправить",
                 () =>
                   run(async () => {
-                    check(safeForAI(input.value.trim()));
+                    if (await planVisit(item, appointment(input.value))) return;
+                    check(
+                      safeForAI(input.value.trim()) &&
+                        cleanText(input.value).trim() === input.value.trim(),
+                    );
                     const res = await api.analyze({
                       action: "start",
                       d: p.digest,
@@ -1045,6 +1112,7 @@ function inboxPage() {
     let fields = [],
       generation = 0;
     async function previewFiles() {
+      submit.textContent = "Отправить на обработку";
       const seq = ++generation;
       previews.replaceChildren();
       fields = [];
@@ -1060,7 +1128,7 @@ function inboxPage() {
         return;
       el(
         "p",
-        "Сверьте текст с оригиналом. Удалите ФИО, ИИН, адреса, номера и другие личные данные. Фильтр может пропустить их.",
+        "Личные данные фильтруются на устройстве. Сверьте текст до отправки. Для талона с датой достаточно нажать «Добавить в план» без передачи текста в OpenAI.",
         previews,
       );
       for (const [i, file] of selected.entries()) {
@@ -1083,6 +1151,23 @@ function inboxPage() {
             "Не удалось прочитать. Вставьте обезличенный текст.";
         fields.push(input);
       }
+      if (fields.length === 1) {
+        const visit = appointment(fields[0].value);
+        if (visit && visit.day >= today()) {
+          el(
+            "strong",
+            visit.title +
+              " · " +
+              shortDate(visit.day) +
+              " · напоминание на главной",
+            previews,
+          );
+          submit.textContent = "Добавить в план";
+          fields[0].readOnly = true;
+          status.textContent = "Талон распознан на устройстве";
+          return;
+        }
+      }
       const consent = field(
         previews,
         "Проверил текст и удалил личные данные",
@@ -1093,7 +1178,7 @@ function inboxPage() {
       status.textContent = "Ожидается проверка текста";
     }
     camera.onchange = files.onchange = previewFiles;
-    btn(
+    const submit = btn(
       "Отправить на обработку",
       () => {
         const picked = [...camera.files, ...files.files];
@@ -1115,11 +1200,14 @@ function inboxPage() {
         }
         const useAI = !!ai?.configured;
         const texts = fields.map((x) => x.value.trim());
+        const visit =
+          picked.length === 1 && texts.length === 1 && appointment(texts[0]);
         if (
           useAI &&
+          !(visit && visit.day >= today()) &&
           (!previews.querySelector("input:checked") ||
             texts.length !== picked.length ||
-            texts.some((x) => !safeForAI(x)))
+            texts.some((x) => !safeForAI(x) || cleanText(x).trim() !== x))
         ) {
           status.textContent =
             "Проверьте текст каждого файла, удалите идентификаторы и подтвердите проверку. До 30 000 байт на файл.";
@@ -1172,6 +1260,7 @@ function inboxPage() {
           };
           check(!queue().some((q) => q.ref === ref));
           await save([...state.info, job]);
+          if (visit && (await planVisit(job, visit))) return;
           if (useAI) {
             for (const [i, p] of parts.entries()) {
               check(active());
@@ -1190,7 +1279,8 @@ function inboxPage() {
         });
       },
       box,
-    ).className = "primary";
+    );
+    submit.className = "primary";
     const jobs = queue()
       .reverse()
       .sort(
@@ -1247,7 +1337,11 @@ function inboxPage() {
           card,
         );
       }
-      if (item.cloud && item.status !== "cancelled") {
+      if (
+        item.cloud &&
+        item.status !== "cancelled" &&
+        !item.result?.startsWith("Талон учтён")
+      ) {
         renderCloud(item, card);
       } else if (item.status === "pending") {
         if (worker)
@@ -4430,7 +4524,11 @@ function examActions(parent, row, generated = false) {
   function open(done) {
     dirty = true;
     const dialog = labDialog(
-      done ? "Отметить сдачу" : "Перенести обследование",
+      done
+        ? row.appointmentRef
+          ? "Отметить посещение"
+          : "Отметить сдачу"
+        : "Перенести обследование",
     );
     dialog.addEventListener(
       "close",
@@ -4444,7 +4542,11 @@ function examActions(parent, row, generated = false) {
     const form = el("form", undefined, dialog);
     const date = field(
       form,
-      done ? "Дата сдачи" : "Новая дата",
+      done
+        ? row.appointmentRef
+          ? "Дата посещения"
+          : "Дата сдачи"
+        : "Новая дата",
       "date",
       done ? today() : row.Срок,
       true,
@@ -4521,7 +4623,7 @@ function examActions(parent, row, generated = false) {
       });
     };
   }
-  btn("Сдано", () => open(true), actions);
+  btn(row.appointmentRef ? "Посетил" : "Сдано", () => open(true), actions);
   btn(row.Срок ? "Перенести" : "Назначить дату", () => open(false), actions);
 }
 function examRows() {
@@ -4604,10 +4706,15 @@ function examReminders(todayISO) {
     el("summary", title, details);
     return details;
   }
-  for (const date of next.slice(0, 2)) show(date, panel);
-  if (next.length > 2) {
-    const more = fold("Следующие даты · " + (next.length - 2));
-    for (const date of next.slice(2)) show(date, more);
+  const later = [];
+  for (const [i, date] of next.entries()) {
+    if (i < 2 || [...dates.get(date)].some((r) => r.appointmentRef))
+      show(date, panel);
+    else later.push(date);
+  }
+  if (later.length) {
+    const more = fold("Следующие даты · " + later.length);
+    for (const date of later) show(date, more);
   }
   if (past.length) {
     const previous = fold("Сверить прошедшие сроки · " + past.length);
