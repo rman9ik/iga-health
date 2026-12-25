@@ -774,15 +774,7 @@ function inboxPage() {
     check(active());
     state = result;
     await fetchAI();
-    for (const item of queue()) {
-      if (item.status !== "pending" || item.parts.length !== 1) continue;
-      const r = ai?.jobs?.[item.parts[0].digest]?.result;
-      if (r?.kind !== "Консультация" || r.question?.trim() || r.points?.length)
-        continue;
-      const visit = appointment(r.summary);
-      if (visit && visit.day === r.date && (await planVisit(item, visit)))
-        return;
-    }
+    // Loading existing documents must never schedule appointments.
   }
   async function save(info) {
     const packed = await encodeDirectory(info);
@@ -879,7 +871,6 @@ function inboxPage() {
                 "Текст проверен · отправить",
                 () =>
                   run(async () => {
-                    if (await planVisit(item, appointment(input.value))) return;
                     check(
                       safeForAI(input.value.trim()) &&
                         cleanText(input.value).trim() === input.value.trim(),
