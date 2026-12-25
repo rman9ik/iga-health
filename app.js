@@ -720,8 +720,11 @@ function inboxPage() {
           parts: [{ digest: f.digest, mime }],
           created: f.created,
           updated: new Date().toISOString(),
-          status: "pending",
-          comment: "С iPhone",
+          status: f.added > 0 ? "done" : "pending",
+          serverChecked: Number.isInteger(f.added),
+          comment: f.added > 0
+            ? "С iPhone · добавлено на графики " + f.added + ". Проверьте остальные строки в оригинале."
+            : f.added === 0 ? "С iPhone · новых однозначных значений нет. Проверьте документ." : "С iPhone",
         };
         await save([...state.info, item]);
       }
@@ -733,7 +736,7 @@ function inboxPage() {
     for (const item of queue()
       .filter(
         (x) =>
-          x.phone &&
+          x.phone && !(x.serverChecked && x.status === "done") &&
           (x.status === "pending" ||
             (x.status === "done" &&
               !x.clinic &&
@@ -768,7 +771,7 @@ function inboxPage() {
       }
       if (await planVisit(item, appointment(text.text))) return;
       if (
-        text.automatic &&
+        !item.serverChecked && text.automatic &&
         ai?.configured &&
         safeForAI(text.automatic) &&
         item.parts.length === 1
@@ -896,7 +899,7 @@ function inboxPage() {
     btn("Отозвать ключ", () => manage(false), panel);
     el(
       "small",
-      "Откройте AI-помощник или обновите очередь. Талоны с однозначной датой попадут в план. Для знакомых бланков анализов в OpenAI автоматически передаются только распознанные показатели. Остальные документы требуют проверки.",
+      "Новые PDF с iPhone проверяются при загрузке без отправки в OpenAI. Распознанные числовые результаты появятся на графиках после синхронизации. Повторы пропускаются. Фото, сканы и остальные строки проверьте вручную.",
       panel,
     );
   }
@@ -1516,6 +1519,7 @@ function inboxPage() {
     for (const item of jobs) {
       const card = el("article", undefined, root);
       const label =
+        item.serverChecked && item.status === "pending" ? "На проверку" :
         item.cloud && item.status === "pending"
           ? item.parts.every((p) => ai?.jobs?.[p.digest]?.status === "ready")
             ? "Готово к проверке"
@@ -5232,7 +5236,18 @@ function showLabSources(point, documents, report = false) {
       " · " +
       shortDate(point["Дата"]),
   );
-  if (!report && !documents.length)
+  const target = db;
+  if (!doctor && !local && !expired && auth && target && /^[a-f0-9]{64}$/.test(point.phoneDigest)) {
+    const active = () => db === target && !doctor && !local && !expired;
+    btn("Скачать исходный PDF с iPhone", () => run(async () => {
+      check(active());
+      const mime = "application/pdf";
+      const bytes = await cloud(target.owner, auth, active).downloadLab(point.phoneDigest, mime);
+      check(active());
+      download("IgA-" + point["Дата"] + ".pdf", bytes, mime);
+      return false;
+    }), dialog);
+  } else if (!report && !documents.length)
     el("p", "Бланк к этой точке ещё не прикреплён.", dialog);
   for (const doc of documents)
     btn(
