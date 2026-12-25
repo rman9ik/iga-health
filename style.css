@@ -1,3 +1,12 @@
+.directory-tabs { display:flex; gap:4px; padding:4px; border-radius:16px; background:var(--line); }
+.directory-tabs button { flex:1; border:none; background:transparent; padding:8px 4px; font-weight:600; }
+.directory-tabs button[aria-pressed=true] { background:var(--card); color:var(--accent); }
+.directory article { border-left:4px solid var(--accent); overflow-wrap:anywhere; }
+.directory article div { margin:12px 0; white-space:pre-wrap; }
+.directory article small { display:block; margin-bottom:3px; }
+.directory article a { display:inline-block; padding:5px 0; color:var(--accent); }
+.directory button { overflow-wrap:anywhere; }
+.directory + p { overflow-wrap:anywhere; }
 .today-heading, .quick-doctor[open] {
   display: flex;
   align-items: center;

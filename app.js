@@ -63,7 +63,7 @@ let email = "",
   expired = false;
 const configured = /^sb_publishable_[a-zA-Z0-9_-]{15,}$/.test(publishable);
 const doctorMode = new URLSearchParams(location.search).get("doctor");
-const doctor = doctorMode === "1" || doctorMode === "live";
+const doctor = ["1", "live", "guest"].includes(doctorMode);
 const auth =
   !doctor && configured
     ? new AuthClient({
@@ -603,6 +603,9 @@ const tabs = {
 };
 const screens = {
   ...tabs,
+  directory: "ДМС и клиники",
+  profile: "Профиль",
+  guest: "Гостевой доступ",
   health: "Самочувствие",
   lab: "Обследования",
   stock: "Аптечка",
@@ -614,6 +617,9 @@ const screens = {
   therapy: "План лечения",
 };
 const parents = {
+  directory: "journal",
+  profile: "settings",
+  guest: "settings",
   health: "journal",
   lab: "journal",
   stock: "journal",
@@ -625,7 +631,18 @@ const parents = {
   therapy: "med",
 };
 function go(screen) {
-  if (doctor && ["settings", "export", "orders", "account"].includes(screen))
+  if (
+    doctor &&
+    [
+      "settings",
+      "export",
+      "orders",
+      "account",
+      "directory",
+      "profile",
+      "guest",
+    ].includes(screen)
+  )
     return;
   tab = screen;
   page = 0;
@@ -1119,6 +1136,7 @@ function drawWellness(canvas, points, seriesCount, active = -1) {
 }
 function journal() {
   cards([
+    ...(!doctor ? [["directory", "Полисы, клиники и врачи"]] : []),
     ["health", "Измерения и симптомы"],
     ["lab", "Анализы и консультации"],
     ["stock", "Упаковки и остатки"],
@@ -1137,8 +1155,9 @@ async function shareRPC(args, owner, live = false) {
   const response = await fetch(
     project +
       "/rest/v1/rpc/iga_share_" +
-      (live ? "live_" : "") +
-      (owner ? "manage" : "read"),
+      (typeof live === "string"
+        ? live
+        : (live ? "live_" : "") + (owner ? "manage" : "read")),
     {
       method: "POST",
       headers,
@@ -1183,7 +1202,13 @@ const liveDate = (d) =>
   d === "infinity" ? "до отключения" : "до " + new Date(d).toLocaleString("ru");
 const fromHex = (s) => Uint8Array.from(s.match(/../g), (v) => parseInt(v, 16));
 let liveBusy = null;
-async function publishLive(owner, link, hours, progress = () => {}) {
+async function publishLive(
+  owner,
+  link,
+  hours,
+  progress = () => {},
+  manage = liveManage,
+) {
   const list = await owner.all();
   check(owner === db && !list.some((r) => r.op || blocked(r)));
   const rev = list.reduce((n, r) => n + r.version, 0);
@@ -1219,13 +1244,13 @@ async function publishLive(owner, link, hours, progress = () => {}) {
       check(parts.length <= 256);
       if (!known.has(tag)) {
         const body = await sealPart(key, token, tag, plain);
-        check(await liveManage(owner, "put", { token, epoch, tag, body }));
+        check(await manage(owner, "put", { token, epoch, tag, body }));
         known.add(tag);
       }
     }
   }
   check(
-    await liveManage(owner, hours === undefined ? "publish" : "enable", {
+    await manage(owner, hours === undefined ? "publish" : "enable", {
       token,
       epoch,
       hours,
@@ -1239,8 +1264,13 @@ async function updateLive(owner) {
   const job = {};
   liveBusy = job;
   try {
-    const link = await liveManage(owner, "get");
-    if (link?.active) await publishLive(owner, link);
+    await Promise.all(
+      [liveManage, guestManage].map(async (manage) => {
+        const link = await manage(owner, "get");
+        if (link?.active)
+          await publishLive(owner, link, undefined, undefined, manage);
+      }),
+    );
     if (db === owner) document.querySelector("#live-warning")?.remove();
   } catch {
     if (db === owner && !document.querySelector("#live-warning")) {
@@ -1547,9 +1577,13 @@ function livePanel(owner, section, quick = false) {
   }
   load();
 }
-async function readLive(token, key, message, clear) {
+async function readLive(token, key, message, clear, ticket) {
   const read = (seq, revision = -1) =>
-    shareRPC({ token, seq, revision }, null, true);
+    shareRPC(
+      { token, seq, revision, ticket },
+      null,
+      ticket ? "guest_read" : true,
+    );
   let current = "",
     loading = false,
     cache = new Map(),
@@ -1810,7 +1844,8 @@ function sharePanel() {
 async function readDoctor() {
   window.addEventListener("hashchange", () => location.reload());
   const fragment = location.hash.slice(1);
-  history.replaceState(null, "", location.pathname + "?doctor=" + doctorMode);
+  if (doctorMode !== "guest")
+    history.replaceState(null, "", location.pathname + "?doctor=" + doctorMode);
   const header = document.querySelector("header");
   header.replaceChildren();
   el("h1", "Медицинский дневник · только чтение", header);
@@ -1829,6 +1864,7 @@ async function readDoctor() {
       "Нет доступа. Проверьте интернет и откройте исходную ссылку. Возможно, она отозвана или истекла.";
   }
   try {
+    if (doctorMode === "guest") return guestLogin(fragment, message, close);
     check(/^[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(fragment));
     const [token, secret] = fragment.split(".");
     const key = await shareKey(
@@ -1873,7 +1909,591 @@ async function readDoctor() {
     close();
   }
 }
+const privateFields = {
+  Профиль: [
+    "ФИО",
+    "Дата рождения",
+    "Пол",
+    "Телефон",
+    "Адрес",
+    "Группа крови",
+    "Аллергии",
+    "Контакт для экстренной связи",
+    "Телефон близкого",
+    "Примечания",
+  ],
+  ДМС: [
+    "Страховая компания",
+    "Номер полиса",
+    "Начало действия",
+    "Окончание действия",
+    "Телефон страховой",
+    "Координатор",
+    "Программа",
+    "Лимиты и франшиза",
+    "Условия и покрытие",
+    "Исключения",
+    "Как согласовать лечение",
+    "Примечания",
+  ],
+  Клиники: [
+    "Название клиники",
+    "Адрес",
+    "Телефон",
+    "Электронная почта",
+    "Часы работы",
+    "Условия ДМС",
+    "Примечания",
+  ],
+  Врачи: [
+    "ФИО врача",
+    "Специальность",
+    "Название клиники",
+    "Адрес",
+    "Телефон",
+    "Электронная почта",
+    "Часы приёма",
+    "Примечания",
+  ],
+};
+const privateRPC = (owner, section, act = "get", values = {}) =>
+  shareRPC({ act, p: { section, ...values } }, owner, "private_manage");
+function privatePage(profile = false) {
+  if (local || expired || !auth) {
+    note("Для доступа к личным данным войдите в облачный профиль.");
+    return;
+  }
+  const owner = db,
+    section = profile ? "profile" : "directory";
+  const content = el("div");
+  content.className = "directory";
+  if (profile) {
+    el("p", email);
+    passwordPanel(owner);
+  }
+  let state,
+    kind = profile ? "Профиль" : "ДМС",
+    query = "";
+  async function load() {
+    content.replaceChildren();
+    el("p", "Загрузка…", content);
+    try {
+      state = await privateRPC(owner, section);
+      show();
+    } catch {
+      content.replaceChildren();
+      el("p", "Не удалось загрузить данные. Проверьте соединение.", content);
+      btn("Повторить", load, content);
+    }
+  }
+  function clinics() {
+    return [
+      ...new Set(
+        [
+          ...state.info.map((x) => x["Название клиники"]),
+          ...availableLabRows("labDocument").map((x) => x["Организация"]),
+        ].filter(Boolean),
+      ),
+    ].sort();
+  }
+  function show() {
+    if (!content.isConnected) return;
+    dirty = false;
+    content.replaceChildren();
+    if (!profile) {
+      const bar = el("div", undefined, content);
+      bar.className = "directory-tabs";
+      for (const label of ["ДМС", "Клиники", "Врачи"]) {
+        const button = btn(
+          label,
+          () => {
+            kind = label;
+            query = "";
+            show();
+          },
+          bar,
+        );
+        button.setAttribute("aria-pressed", String(label === kind));
+      }
+      const search = field(content, "Поиск", "search", query);
+      search.placeholder = "Название, адрес, врач или телефон";
+      search.oninput = () => {
+        query = search.value;
+        dirty = false;
+        draw();
+      };
+      btn(
+        {
+          ДМС: "Добавить полис",
+          Клиники: "Добавить клинику",
+          Врачи: "Добавить врача",
+        }[kind],
+        () => edit(),
+        content,
+      ).className = "primary";
+    }
+    const list = el("div", undefined, content);
+    function draw() {
+      list.replaceChildren();
+      const filtered = state.info.filter(
+        (r) =>
+          r.kind === kind &&
+          Object.values(r)
+            .join(" ")
+            .toLowerCase()
+            .includes(query.trim().toLowerCase()),
+      );
+      if (!filtered.length) {
+        if (profile)
+          btn("Заполнить профиль", () => edit(), list).className = "primary";
+        else
+          el("p", query ? "Совпадений нет" : "Здесь пока нет записей.", list);
+      }
+      for (const r of filtered) {
+        const card = el("article", undefined, list);
+        for (const [i, name] of privateFields[kind].entries()) {
+          const val = r[name];
+          if (!val) continue;
+          if (!i) {
+            el("h3", val, card);
+            continue;
+          }
+          const line = el("div", undefined, card);
+          el("small", name, line);
+          if (/Телефон/.test(name) && /^\+?[0-9 ()-]{3,30}$/.test(val)) {
+            el("a", val, line).href = "tel:" + val.replace(/[^+0-9]/g, "");
+          } else if (
+            name === "Электронная почта" &&
+            /^[^\s?]+@[^\s?]+$/.test(val)
+          ) {
+            el("a", val, line).href =
+              "mailto:" + encodeURIComponent(val).replace("%40", "@");
+          } else
+            el(
+              "span",
+              /^\d{4}-\d\d-\d\d$/.test(val) ? shortDate(val) : val,
+              line,
+            );
+        }
+        btn(
+          profile ? "Изменить профиль" : "Редактировать",
+          () => edit(r),
+          card,
+        );
+      }
+      if (kind === "Клиники") {
+        const known = clinics().filter(
+          (c) =>
+            !state.info.some(
+              (x) => x.kind === "Клиники" && x["Название клиники"] === c,
+            ) && c.toLowerCase().includes(query.toLowerCase()),
+        );
+        if (known.length) {
+          el("h3", "Организации из документов и карточек врачей", list);
+          el(
+            "small",
+            "Нажмите, чтобы заполнить карточку. Покрытие по ДМС проверяйте по полису.",
+            list,
+          );
+          for (const c of known) btn(c, () => edit(null, c), list);
+        }
+      }
+    }
+    draw();
+  }
+  function edit(old, clinic = "") {
+    dirty = true;
+    content.replaceChildren();
+    const form = el("form", undefined, content),
+      inputs = {};
+    const names = el("datalist", undefined, form);
+    names.id = "clinic-names";
+    for (const c of clinics()) el("option", c, names).value = c;
+    for (const [i, name] of privateFields[kind].entries()) {
+      const type = [
+        "Дата рождения",
+        "Начало действия",
+        "Окончание действия",
+      ].includes(name)
+        ? "date"
+        : name.includes("Телефон")
+          ? "tel"
+          : name === "Электронная почта"
+            ? "email"
+            : /Условия|Исключения|Примечания|согласовать|Лимиты|Аллергии/.test(
+                  name,
+                )
+              ? "textarea"
+              : "text";
+      const input = field(
+        form,
+        name,
+        type,
+        old?.[name] ?? (name === "Название клиники" ? clinic : ""),
+        !i,
+      );
+      input.maxLength = type === "textarea" ? 5000 : 300;
+      if (name === "Название клиники") input.setAttribute("list", names.id);
+      if (name === "Дата рождения") input.max = today();
+      inputs[name] = input;
+    }
+    const save = el(
+      "button",
+      profile ? "Сохранить профиль" : "Сохранить карточку",
+      form,
+    );
+    save.type = "submit";
+    save.className = "primary";
+    btn("Отмена", show, content);
+    const error = el("p", "", content);
+    error.role = "alert";
+    async function write(info) {
+      content.inert = true;
+      try {
+        state = await privateRPC(owner, section, "save", {
+          rev: state.rev,
+          info,
+        });
+        show();
+      } catch {
+        error.textContent =
+          "Не сохранено. Проверьте сеть. Если данные изменены на другом устройстве, откройте раздел заново.";
+      } finally {
+        content.inert = false;
+      }
+    }
+    if (old && !profile)
+      btn(
+        "Удалить карточку",
+        () => {
+          if (confirm("Удалить эту карточку из справочника?"))
+            write(state.info.filter((x) => x !== old));
+        },
+        content,
+      );
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const row = { kind };
+      for (const [name, input] of Object.entries(inputs))
+        row[name] = input.value.trim();
+      if (!row[privateFields[kind][0]]) return;
+      if (
+        row["Окончание действия"] &&
+        row["Начало действия"] > row["Окончание действия"]
+      )
+        return (error.textContent = "Проверьте даты действия полиса.");
+      write(
+        old
+          ? state.info.map((x) => (x === old ? row : x))
+          : [row, ...state.info],
+      );
+    };
+  }
+  load();
+}
+function passwordPair(form, guest) {
+  const a = field(
+      form,
+      guest ? "Пароль гостя" : "Новый пароль",
+      "password",
+      "",
+      true,
+    ),
+    b = field(form, "Повторите пароль", "password", "", true);
+  for (const f of [a, b]) {
+    f.minLength = 12;
+    f.autocomplete = "new-password";
+  }
+  el("small", "Минимум 12 символов. Используйте отдельный пароль.", form);
+  return () => {
+    if (a.value !== b.value) throw Error("Пароли не совпадают.");
+    if (guest && new TextEncoder().encode(a.value).length > 72)
+      throw Error("Пароль гостя должен занимать не более 72 байт.");
+    return a.value;
+  };
+}
+function passwordPanel(owner) {
+  const panel = el("details");
+  el("summary", "Смена пароля", panel);
+  const f = el("form", undefined, panel);
+  const current = field(f, "Текущий пароль", "password", "", true);
+  current.autocomplete = "current-password";
+  const pair = passwordPair(f, false);
+  const submit = el("button", "Сменить пароль", f);
+  const status = el("p", "", panel);
+  status.role = "status";
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    let password;
+    try {
+      password = pair();
+    } catch (err) {
+      status.textContent = err.message;
+      return;
+    }
+    if (password === current.value)
+      return (status.textContent = "Выберите новый пароль.");
+    submit.disabled = true;
+    try {
+      const verify = new AuthClient({
+        url: project + "/auth/v1",
+        headers: { apikey: publishable },
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+        storageKey: "iga-verify-" + id(),
+      });
+      const result = await verify.signInWithPassword({
+        email,
+        password: current.value,
+      });
+      if (result.error)
+        return (status.textContent = "Проверьте текущий пароль и подключение.");
+      try {
+        check(
+          result.data.user.id === owner.owner && owner === db && f.isConnected,
+        );
+        const { error } = await auth.updateUser({
+          password,
+          current_password: current.value,
+        });
+        check(!error);
+        f.reset();
+        dirty = false;
+        status.textContent = "Пароль изменён.";
+      } finally {
+        await verify.signOut({ scope: "local" });
+      }
+    } catch {
+      status.textContent =
+        "Не удалось подтвердить смену пароля. Проверьте подключение и вход.";
+    } finally {
+      current.value = "";
+      submit.disabled = false;
+    }
+  };
+}
+const guestManage = (owner, act, p = {}) =>
+  shareRPC({ act, p }, owner, "guest_manage");
+function guestPage() {
+  if (local || expired || !auth) {
+    note("Войдите в облачный профиль.");
+    return;
+  }
+  const owner = db;
+  note(
+    "Логин guest. Только чтение медицинских разделов и документов, включая возможные ФИО и ИИН. Профиль, ДМС и контакты закрыты. Сеанс длится час. Новый вход завершает предыдущий.",
+  );
+  const box = el("article");
+  const status = el("p", "Загрузка…");
+  status.role = "status";
+  async function load() {
+    try {
+      const account = await guestManage(owner, "get");
+      if (!box.isConnected) return;
+      box.replaceChildren();
+      status.textContent = "";
+      el(
+        "h3",
+        !account
+          ? "Создание учётной записи guest"
+          : account.active
+            ? "guest · доступ открыт"
+            : "guest · доступ закрыт",
+        box,
+      );
+      if (account) {
+        const address =
+          "https://rman9ik.github.io/iga-health/?doctor=guest#" + account.token;
+        const input = field(box, "Адрес входа для гостя", "text", address);
+        input.readOnly = true;
+        btn(
+          "Скопировать адрес входа",
+          async () => {
+            try {
+              await navigator.clipboard.writeText(address);
+              status.textContent =
+                "Адрес скопирован. Передайте пароль отдельно.";
+            } catch {
+              input.select();
+            }
+          },
+          box,
+        );
+        if (account.active) {
+          el(
+            "p",
+            "Последнее обновление · " +
+              new Date(account.stamp).toLocaleString("ru"),
+            box,
+          );
+          btn(
+            "Закрыть гостевой доступ",
+            () =>
+              run(() => guestManage(owner, "off", { token: account.token })),
+            box,
+          );
+        } else
+          btn(
+            "Открыть гостевой доступ",
+            () => {
+              if (!verified || rows.some((r) => blocked(r) || r.op))
+                return (status.textContent =
+                  "Дождитесь синхронизации без конфликтов.");
+              if (
+                confirm(
+                  "Разрешить гостю читать все медицинские записи, включая новые, фото и документы до отключения доступа?",
+                )
+              )
+                run(async () => {
+                  await publishLive(
+                    owner,
+                    account,
+                    0,
+                    (s) => (status.textContent = s),
+                    guestManage,
+                  );
+                  return true;
+                });
+            },
+            box,
+          ).className = "primary";
+      }
+      const panel = el("details", undefined, box);
+      panel.open = !account;
+      el(
+        "summary",
+        account ? "Изменить пароль гостя" : "Задать пароль гостя",
+        panel,
+      );
+      const form = el("form", undefined, panel);
+      const login = field(form, "Логин", "text", "guest");
+      login.readOnly = true;
+      login.autocomplete = "username";
+      const pair = passwordPair(form, true);
+      el("button", account ? "Сохранить пароль гостя" : "Создать guest", form);
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        let password;
+        try {
+          password = pair();
+        } catch (err) {
+          status.textContent = err.message;
+          return;
+        }
+        if (
+          account &&
+          account.active &&
+          !confirm("Сменить пароль и завершить текущий сеанс гостя?")
+        )
+          return;
+        run(
+          () =>
+            guestManage(
+              owner,
+              account ? "password" : "create",
+              account
+                ? { token: account.token, password }
+                : {
+                    secret: hex(crypto.getRandomValues(new Uint8Array(32))),
+                    password,
+                  },
+            ),
+          account
+            ? "Пароль гостя изменён."
+            : "Учётная запись создана. Доступ пока закрыт.",
+        );
+      };
+      if (account)
+        btn(
+          "Удалить учётную запись guest",
+          () => {
+            if (
+              confirm(
+                "Закрыть доступ и удалить учётную запись guest? Сам дневник сохранится.",
+              )
+            )
+              run(() => guestManage(owner, "remove", { token: account.token }));
+          },
+          box,
+        );
+    } catch {
+      status.textContent = "Не удалось проверить гостевой доступ.";
+      box.replaceChildren();
+      btn("Повторить", load, box);
+    }
+  }
+  async function run(fn, success = "") {
+    box.inert = true;
+    dirty = true;
+    try {
+      check(await fn());
+      await load();
+      if (success && !status.textContent) status.textContent = success;
+    } catch {
+      status.textContent =
+        "Не удалось подтвердить изменение. Проверьте подключение и заново откройте раздел.";
+    } finally {
+      box.inert = false;
+      dirty = false;
+    }
+  }
+  load();
+}
+function guestLogin(token, message, clear) {
+  check(/^[a-f0-9-]{36}$/.test(token));
+  message.textContent = "Вход для гостя";
+  const form = el("form"),
+    user = field(form, "Логин", "text", "guest", true),
+    pass = field(form, "Пароль", "password", "", true);
+  user.autocomplete = "username";
+  pass.autocomplete = "current-password";
+  const enter = el("button", "Войти", form);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    enter.disabled = true;
+    try {
+      const result = await shareRPC(
+        { token, login: user.value, password: pass.value },
+        null,
+        "guest_login",
+      );
+      check(result?.ticket && result.secret);
+      const key = await shareKey(fromHex(result.secret), "decrypt");
+      form.remove();
+      const header = document.querySelector("header");
+      btn(
+        "Выйти из гостевого режима",
+        async () => {
+          clear();
+          message.textContent = "Выход…";
+          try {
+            await shareRPC(
+              { token, ticket: result.ticket },
+              null,
+              "guest_logout",
+            );
+          } finally {
+            location.reload();
+          }
+        },
+        header,
+      );
+      await readLive(token, key, message, clear, result.ticket);
+    } catch {
+      message.textContent =
+        "Вход не выполнен. Проверьте пароль и доступ. После пяти ошибок подождите 15 минут.";
+    } finally {
+      pass.value = "";
+      enter.disabled = false;
+    }
+  };
+}
 function settings() {
+  cards([
+    ["profile", "Личные данные и смена пароля"],
+    ["guest", "Отдельный вход для чтения"],
+  ]);
   sharePanel();
   cards([
     ["orders", "Графики, дозировки и курсы"],
@@ -1924,6 +2544,9 @@ function render() {
       note(p.m.name + " · сегодня контроль — " + p.m.reviewName);
   }
   ({
+    directory: () => privatePage(false),
+    profile: () => privatePage(true),
+    guest: guestPage,
     today: overview,
     med,
     journal,
