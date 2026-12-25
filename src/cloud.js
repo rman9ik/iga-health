@@ -147,6 +147,13 @@ export function cloud(owner, auth, active) {
   return {
     decode,
     downloadLab,
+    async analyze(input) {
+      return request("/functions/v1/iga-intake", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+    },
     async uploadInbox(buf, mime, digest) {
       checkLabDocument(buf, mime);
       check((await sha(buf)) === digest);

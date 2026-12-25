@@ -680,6 +680,15 @@ function cards(items) {
     el("small", caption, button);
   }
 }
+function safeForAI(text) {
+  return (
+    text.length > 0 &&
+    new TextEncoder().encode(text).length <= 30000 &&
+    !/(?:\d[\s()\-]*){11}|@|https?:|www\.|иин|жсн|паспорт|адрес|фамилия|дата рождения/i.test(
+      text,
+    )
+  );
+}
 function inboxPage() {
   if (doctor || local || expired || !auth || !db) return;
   const owner = db,
@@ -689,7 +698,16 @@ function inboxPage() {
   root.className = "intake";
   const api = cloud(owner.owner, auth, active);
   let state;
+  let ai;
   const queue = () => state.info.filter((x) => x.kind === "intake-v1");
+  async function fetchAI() {
+    const ids = queue()
+      .filter((x) => x.cloud && x.status !== "cancelled")
+      .flatMap((x) => x.parts.map((p) => p.digest))
+      .slice(-500);
+    ai = await api.analyze({ action: "list", ids }).catch(() => null);
+    check(active());
+  }
   const labels = {
     pending: "В очереди",
     working: "В обработке",
@@ -701,6 +719,7 @@ function inboxPage() {
     const result = await unpackDirectory(await privateRPC(owner, "directory"));
     check(active());
     state = result;
+    await fetchAI();
   }
   async function save(info) {
     const packed = await encodeDirectory(info);
@@ -749,8 +768,256 @@ function inboxPage() {
       return labels[status] + " · " + item.ref;
     });
   }
+  function renderCloud(item, card) {
+    const results = item.parts.map((p) => ai?.jobs?.[p.digest]);
+    for (const [i, p] of item.parts.entries()) {
+      const job = results[i],
+        result = job?.result;
+      const section = el("section", undefined, card);
+      el(
+        "h4",
+        "Файл " +
+          (i + 1) +
+          " · " +
+          (result?.kind ||
+            { working: "В обработке", failed: "Ошибка обработки" }[
+              job?.status
+            ] ||
+            "Анализ не запущен"),
+        section,
+      );
+      if (!job && ai?.configured && item.status === "pending") {
+        const hint = el(
+          "small",
+          ai.spent > 4940000
+            ? "Остаток бюджета меньше резерва."
+            : "Можно подготовить текст повторно.",
+          section,
+        );
+        btn(
+          "Подготовить текст",
+          async () => {
+            hint.textContent = "Читаем файл…";
+            try {
+              const buf = await api.downloadLab(p.digest, p.mime);
+              const text = await (
+                await import("./src/recognition.js")
+              )
+                .recognize(new Blob([buf], { type: p.mime }))
+                .catch(() => "");
+              check(active());
+              const input = field(
+                section,
+                "Удалите личные данные перед отправкой в OpenAI",
+                "textarea",
+                text,
+              );
+              btn(
+                "Текст проверен · отправить",
+                () =>
+                  run(async () => {
+                    check(safeForAI(input.value.trim()));
+                    const res = await api.analyze({
+                      action: "start",
+                      d: p.digest,
+                      text: input.value.trim(),
+                    });
+                    await load();
+                    return res.status === "budget"
+                      ? "Месячный бюджет исчерпан"
+                      : "Проверьте результат в очереди";
+                  }),
+                section,
+              );
+              hint.textContent = "";
+            } catch {
+              hint.textContent = "Не удалось открыть оригинал.";
+            }
+          },
+          section,
+        );
+      }
+      if (job?.status === "failed")
+        el(
+          "p",
+          "Проверьте ключ, баланс и состояние сервиса. Повторного списания автоматически не будет.",
+          section,
+        );
+      if (!result) continue;
+      const r = result;
+      el("strong", r.title, section);
+      el(
+        "p",
+        [r.date, r.summary, r.question].filter(Boolean).join(" · "),
+        section,
+      );
+      if (
+        !["Анализы", "Консультация", "Обследование", "Направление"].includes(
+          r.kind,
+        )
+      ) {
+        el(
+          "small",
+          r.kind === "Лекарство"
+            ? "Сверьте препарат в аптечке. Назначения и приёмы не менялись."
+            : "Результат оставлен в личной очереди.",
+          section,
+        );
+        continue;
+      }
+      const prefix = "lab:ai_" + p.digest + "_";
+      if (rows.some((x) => x.key === prefix + "0")) {
+        el("p", "Запись уже внесена или удалена. Повтор пропущен.", section);
+        continue;
+      }
+      if (item.status !== "pending") continue;
+      const details = el("details", undefined, section);
+      el(
+        "summary",
+        "Проверить и внести в обследования · показателей " + r.points.length,
+        details,
+      );
+      el(
+        "small",
+        "Сверьте с оригиналом. Текст записи и выбранные показатели будут видны допущенным читателям. Файл остаётся закрытым.",
+        details,
+      );
+      const date = field(details, "Дата документа или забора", "date", r.date);
+      const title = field(details, "Название / врач", "text", r.title);
+      const summary = field(
+        details,
+        "Сведения из документа",
+        "textarea",
+        r.summary,
+      );
+      const points = r.points.map((pt) => {
+        const box = el("details", undefined, details);
+        el("summary", pt.name + " · " + pt.value + " " + pt.unit, box);
+        const use = field(box, "Включить в график", "checkbox");
+        const name = field(box, "Показатель", "text", pt.name);
+        const value = field(box, "Значение", "text", pt.value);
+        const unit = field(box, "Единица", "text", pt.unit);
+        const group = field(box, "Группа", "text", pt.group);
+        const reference = field(
+          box,
+          "Референс из бланка",
+          "text",
+          pt.reference,
+        );
+        return { use, name, value, unit, group, reference };
+      });
+      const info = el("p", "", details);
+      btn(
+        "Подтвердить запись",
+        async () => {
+          const source = "AI-помощник · " + item.ref + " · файл " + (i + 1);
+          const values = [
+            {
+              Дата: date.value,
+              "Обследование / врач": title.value.trim(),
+              "Результат / статус": summary.value.trim(),
+              "Источник / рекомендации": source,
+            },
+          ];
+          try {
+            check(
+              active() &&
+                date.value &&
+                title.value.trim() &&
+                summary.value.trim(),
+            );
+            for (const t of points.filter((t) => t.use.checked)) {
+              const v = t.value.value.trim().replace(",", ".");
+              check(/^-?\d+(\.\d+)?$/.test(v) && t.unit.value.trim());
+              values.push({
+                labMeasure: true,
+                Дата: date.value,
+                Показатель: t.name.value.trim(),
+                Значение: String(Number(v)),
+                Единица: t.unit.value.trim(),
+                Группа: t.group.value.trim(),
+                "Верхняя граница": "",
+                "Норма от": "",
+                "Норма до": "",
+                "Источник / примечание":
+                  source + " · " + t.reference.value.trim(),
+              });
+            }
+            for (const [j, v] of values.entries()) {
+              validate(prefix + j, v);
+              if (
+                [...data.lab, ...values.slice(0, j)].some(
+                  (x) =>
+                    x.Дата === v.Дата &&
+                    (v.labMeasure
+                      ? x.labMeasure &&
+                        labSeriesKey(x) === labSeriesKey(v) &&
+                        Number(x.Значение) === Number(v.Значение)
+                      : x["Обследование / врач"] === v["Обследование / врач"]),
+                )
+              ) {
+                info.textContent =
+                  "Возможный дубль. Проверьте дату и выбранные показатели.";
+                return;
+              }
+            }
+            if (
+              !confirm(
+                "Внести в обследования после сверки с оригиналом? Показателей: " +
+                  (values.length - 1),
+              )
+            )
+              return;
+            await commit(() => {
+              check(active() && !rows.some((x) => x.key.startsWith(prefix)));
+              values.forEach((v, j) => {
+                keys.set(v, prefix + j);
+                data.lab.push(v);
+              });
+            });
+          } catch {
+            info.textContent = "Проверьте дату, название, значения и единицы.";
+          }
+        },
+        details,
+      );
+    }
+    if (item.status === "pending") {
+      if (results.every((r) => r?.status === "ready"))
+        btn("Завершить проверку", () => update(item, "done"), card);
+      else btn("Скрыть из активных", () => update(item, "cancelled"), card);
+    }
+  }
   function draw(message) {
     root.replaceChildren();
+    const panel = el("section", undefined, root);
+    el("h3", "Облачный помощник", panel);
+    el(
+      "p",
+      ai?.configured
+        ? "Готов к обработке · GPT-5.4 mini"
+        : "Обработка недоступна. Можно сохранить файл в личной очереди.",
+      panel,
+    );
+    if (ai) {
+      el(
+        "small",
+        "За месяц с резервом $" +
+          (ai.spent / 1e6).toFixed(4) +
+          " из $5 · заявок " +
+          ai.count +
+          " · токены " +
+          ai.input +
+          " входящих / " +
+          ai.output +
+          " исходящих",
+        panel,
+      );
+      const meter = el("progress", undefined, panel);
+      meter.max = 5000000;
+      meter.value = ai.spent;
+      meter.style.width = "100%";
+    }
     const box = el("section", undefined, root);
     box.className = "intake-upload";
     el("h3", "Новый документ", box);
@@ -769,11 +1036,63 @@ function inboxPage() {
     note.maxLength = 300;
     el(
       "small",
-      "Файлы хранятся в закрытом облаке. Codex на ПК прочитает их для обновления дневника. Добавленные медицинские записи и документы будут доступны допущенным читателям. Изменения терапии требуют подтверждения.",
+      "Оригиналы остаются в личном хранилище. Для анализа в OpenAI API отправляется только проверенный вами текст. Комментарий остаётся в дневнике. Сохранённые медицинские записи видны допущенным читателям.",
       box,
     );
     const status = el("p", message || "", box);
     status.setAttribute("role", "status");
+    const previews = el("div", undefined, box);
+    let fields = [],
+      generation = 0;
+    async function previewFiles() {
+      const seq = ++generation;
+      previews.replaceChildren();
+      fields = [];
+      if (!ai?.configured) return;
+      const selected = [...camera.files, ...files.files];
+      if (
+        !selected.length ||
+        selected.length > 10 ||
+        selected.some(
+          (f) => f.size > labDocumentLimit || !Object.hasOwn(labMime, f.type),
+        )
+      )
+        return;
+      el(
+        "p",
+        "Сверьте текст с оригиналом. Удалите ФИО, ИИН, адреса, номера и другие личные данные. Фильтр может пропустить их.",
+        previews,
+      );
+      for (const [i, file] of selected.entries()) {
+        status.textContent =
+          "Распознавание на устройстве · " + (i + 1) + " из " + selected.length;
+        let text = "";
+        try {
+          text = await (await import("./src/recognition.js")).recognize(file);
+        } catch {}
+        if (seq !== generation || !active()) return;
+        const input = field(
+          previews,
+          "Текст для анализа · " + (i + 1),
+          "textarea",
+          text,
+        );
+        input.rows = 9;
+        if (!text)
+          input.placeholder =
+            "Не удалось прочитать. Вставьте обезличенный текст.";
+        fields.push(input);
+      }
+      const consent = field(
+        previews,
+        "Проверил текст и удалил личные данные",
+        "checkbox",
+      );
+      for (const input of fields)
+        input.oninput = () => (consent.checked = false);
+      status.textContent = "Ожидается проверка текста";
+    }
+    camera.onchange = files.onchange = previewFiles;
     btn(
       "Отправить на обработку",
       () => {
@@ -792,6 +1111,18 @@ function inboxPage() {
         ) {
           status.textContent =
             "Нужны PDF, JPEG или PNG до 12 МБ. Для HEIC выберите экспорт в JPEG.";
+          return;
+        }
+        const useAI = !!ai?.configured;
+        const texts = fields.map((x) => x.value.trim());
+        if (
+          useAI &&
+          (!previews.querySelector("input:checked") ||
+            texts.length !== picked.length ||
+            texts.some((x) => !safeForAI(x)))
+        ) {
+          status.textContent =
+            "Проверьте текст каждого файла, удалите идентификаторы и подтвердите проверку. До 30 000 байт на файл.";
           return;
         }
         run(async () => {
@@ -830,6 +1161,7 @@ function inboxPage() {
           const ref = crypto.randomUUID().slice(0, 12),
             created = new Date().toISOString();
           const job = {
+            ...(useAI || ai ? { cloud: true } : {}),
             kind: "intake-v1",
             ref,
             parts,
@@ -840,6 +1172,20 @@ function inboxPage() {
           };
           check(!queue().some((q) => q.ref === ref));
           await save([...state.info, job]);
+          if (useAI) {
+            for (const [i, p] of parts.entries()) {
+              check(active());
+              await api
+                .analyze({ action: "start", d: p.digest, text: texts[i] })
+                .catch(() => null);
+            }
+            await fetchAI();
+            return (
+              "Заявка сохранена · " +
+              ref +
+              ". Обновите очередь для проверки результата."
+            );
+          }
           return "В очереди · " + ref;
         });
       },
@@ -858,7 +1204,13 @@ function inboxPage() {
     const worker = location.hostname === "127.0.0.1";
     for (const item of jobs) {
       const card = el("article", undefined, root);
-      el("strong", labels[item.status] + " · " + item.ref, card);
+      const label =
+        item.cloud && item.status === "pending"
+          ? item.parts.every((p) => ai?.jobs?.[p.digest]?.status === "ready")
+            ? "Готово к проверке"
+            : "Облачная заявка"
+          : labels[item.status];
+      el("strong", label + " · " + item.ref, card);
       el(
         "small",
         new Date(item.created).toLocaleString("ru-RU", {
@@ -888,7 +1240,16 @@ function inboxPage() {
           card,
         );
       }
-      if (item.status === "pending") {
+      if (!item.cloud && item.status === "pending" && ai?.configured) {
+        btn(
+          "Перейти к проверке текста для облака",
+          () => update(item, "pending", { cloud: true }),
+          card,
+        );
+      }
+      if (item.cloud && item.status !== "cancelled") {
+        renderCloud(item, card);
+      } else if (item.status === "pending") {
         if (worker)
           btn("Начать обработку", () => update(item, "working"), card);
         btn("Отменить заявку", () => update(item, "cancelled"), card);
@@ -3245,6 +3606,9 @@ function guestLogin(token, message, clear) {
 }
 function settings() {
   cards([
+    ...(!local && !expired && auth
+      ? [["inbox", "Обработка документов и расходы API"]]
+      : []),
     ["profile", "Личные данные и смена пароля"],
     ["guest", "Отдельный вход для чтения"],
   ]);

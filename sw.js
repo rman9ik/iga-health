@@ -1,4 +1,4 @@
-const CACHE = "iga-shell-v2-rc7-inbox1";
+const CACHE = "iga-shell-cloud-249ce25660a37793";
 const files = [
   "./",
   "./index.html",
@@ -13,6 +13,7 @@ const files = [
   "./src/cloud.js",
   "./src/model.js",
   "./src/backup.js",
+  "./src/recognition.js",
 ];
 const urls = new Set(files.map((f) => new URL(f, self.location.href).href));
 self.addEventListener("install", (e) =>
