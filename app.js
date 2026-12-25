@@ -1994,7 +1994,9 @@ async function checkDirectory(items) {
       } else
         check(
           typeof val === "string" &&
-            (name === "kind" || privateFields[row.kind].includes(name)),
+            (name === "kind" ||
+              (row.kind === "Врачи" && name === "visitLinks") ||
+              privateFields[row.kind].includes(name)),
         );
     }
   }
@@ -2059,6 +2061,180 @@ const privateFields = {
 };
 const privateRPC = (owner, section, act = "get", values = {}) =>
   shareRPC({ act, p: { section, ...values } }, owner, "private_manage");
+function historyRows() {
+  const conflicts = new Set(rows.filter(blocked).map((r) => r.key));
+  return new Map(
+    data.lab
+      .filter(
+        (x) =>
+          keys.has(x) &&
+          !conflicts.has(keys.get(x)) &&
+          (x.labDocument || x["Обследование / врач"]),
+      )
+      .map((x) => [keys.get(x), x]),
+  );
+}
+function visitLinks(row) {
+  return new Set(
+    String(row.visitLinks || "")
+      .split("\n")
+      .filter(Boolean),
+  );
+}
+function doctorTimeline(card, row, save) {
+  const panel = el("details", undefined, card);
+  panel.className = "doctor-timeline";
+  const ids = visitLinks(row);
+  el("summary", "История консультаций и назначений · " + ids.size, panel);
+  const body = el("div", undefined, panel);
+  panel.ontoggle = () => {
+    body.replaceChildren();
+    if (!panel.open) return;
+    const all = historyRows(),
+      items = [...ids]
+        .map((k) => all.get(k))
+        .filter(Boolean)
+        .sort((a, b) => String(b.Дата).localeCompare(String(a.Дата)));
+    const title = (x) => x.Название || x["Обследование / врач"];
+    const files = new Map(),
+      shown = new Set();
+    for (const x of items)
+      if (!x.labDocument) {
+        const { linked, links } = reportSources(x);
+        const related = [
+          ...linked,
+          ...availableLabRows("therapyNote").filter((n) =>
+            links.has(keys.get(n)),
+          ),
+        ];
+        files.set(x, related);
+        related.forEach((v) => shown.add(v));
+      }
+    const meds = availableLabRows("therapySource");
+    if (!ids.size)
+      el("p", "Выберите записи из обследований или документы.", body);
+    if (items.length < ids.size)
+      el(
+        "p",
+        "Часть записей недоступна. Проверьте синхронизацию и конфликты.",
+        body,
+      );
+    let date = "";
+    for (const x of items) {
+      if (shown.has(x) && (x.labDocument || x.therapyNote)) continue;
+      if (date !== x.Дата) {
+        date = x.Дата;
+        el("h4", shortDate(date), body);
+      }
+      const box = el("section", undefined, body);
+      const related = files.get(x) || [];
+      const sources = [x, ...related];
+      if (!x.labDocument) el("strong", title(x), box);
+      for (const source of sources) {
+        if (source.labDocument) continue;
+        if (source !== x) el("strong", title(source), box);
+        for (const name of ["Результат / статус", "Источник / рекомендации"]) {
+          if (source[name]) {
+            el("small", name, box);
+            el("p", source[name], box);
+          }
+        }
+      }
+      const linkedMeds = meds.filter((m) =>
+        sources.some((v) =>
+          String(m.sources || "")
+            .split("\n")
+            .includes(keys.get(v)),
+        ),
+      );
+      if (linkedMeds.length) {
+        const d = el("details", undefined, box);
+        el("summary", "Препараты в источниках · " + linkedMeds.length, d);
+        el(
+          "small",
+          "Включены упоминания и уточнения. Автор назначения указан в основании.",
+          d,
+        );
+        for (const m of linkedMeds) {
+          el("strong", m.title, d);
+          for (const t of [m.origin, m.update, m.comment]) if (t) el("p", t, d);
+        }
+      }
+      const docs = sources.filter((v) => v.labDocument);
+      for (const doc of docs)
+        btn(
+          "Открыть " +
+            (doc.fileMime === "application/pdf" ? "PDF" : "фото") +
+            " · " +
+            title(doc),
+          () => showLabDocument(doc),
+          box,
+        );
+      if (!docs.length) {
+        el("small", "Оригинал не прикреплён", box);
+        if (!x.therapyNote)
+          btn("Прикрепить документ", () => showLabSources(x, [], true), box);
+      }
+    }
+    btn(
+      "Выбрать записи и документы",
+      () => {
+        const dialog = labDialog("История · " + row["ФИО врача"]);
+        const query = field(dialog, "Поиск по дате или названию", "search");
+        const selected = new Set(ids);
+        const list = el("div", undefined, dialog);
+        list.className = "visit-select";
+        const options = [...all].sort(
+          (a, b) =>
+            Number(ids.has(b[0])) - Number(ids.has(a[0])) ||
+            String(b[1].Дата).localeCompare(String(a[1].Дата)),
+        );
+        for (const [id, x] of options) {
+          const label = el("label", undefined, list);
+          const input = el("input", undefined, label);
+          input.type = "checkbox";
+          input.checked = selected.has(id);
+          input.onchange = () =>
+            input.checked ? selected.add(id) : selected.delete(id);
+          el(
+            "span",
+            shortDate(x.Дата) +
+              " · " +
+              (x.labDocument ? "Документ" : "Запись") +
+              " · " +
+              title(x),
+            label,
+          );
+        }
+        query.oninput = () => {
+          for (const l of list.children)
+            l.hidden = !l.textContent
+              .toLowerCase()
+              .includes(query.value.trim().toLowerCase());
+        };
+        const commit = btn(
+          "Сохранить связи",
+          async () => {
+            commit.disabled = true;
+            try {
+              await save([...selected].join("\n"));
+              dialog.close();
+            } catch {
+              commit.disabled = false;
+              el(
+                "p",
+                "Не удалось сохранить связи. Откройте раздел заново.",
+                dialog,
+              );
+            }
+          },
+          dialog,
+        );
+      },
+      body,
+    );
+  };
+}
 function privatePage(profile = false) {
   if (local || expired || !auth) {
     note("Для доступа к личным данным войдите в облачный профиль.");
@@ -2111,6 +2287,69 @@ function privatePage(profile = false) {
         if (!file) return;
         check(file.size < 4000000);
         const incoming = JSON.parse(await file.text());
+        if (incoming?.type === "doctor-links-v1") {
+          const all = historyRows();
+          let added = 0,
+            changed = 0,
+            missing = 0;
+          const info = state.info.slice();
+          for (const entry of incoming.entries) {
+            const matches = info.filter(
+              (x) =>
+                x.kind === "Врачи" &&
+                x["ФИО врача"] === entry.name &&
+                x["Название клиники"] === entry.clinic,
+            );
+            check(matches.length === 1 && Array.isArray(entry.keys));
+            const record = matches[0],
+              ids = visitLinks(record),
+              before = ids.size;
+            for (const k of entry.keys) {
+              if (all.has(k)) ids.add(k);
+              else missing++;
+            }
+            if (ids.size > before) {
+              added += ids.size - before;
+              changed++;
+              info[info.indexOf(record)] = {
+                ...record,
+                visitLinks: [...ids].join("\n"),
+              };
+              el("small", entry.name + " · +" + (ids.size - before), review);
+            }
+          }
+          await checkDirectory(info);
+          el(
+            "p",
+            "Врачей · " +
+              changed +
+              " · новых связей · " +
+              added +
+              " · недоступно · " +
+              missing,
+            review,
+          );
+          if (added)
+            btn(
+              "Добавить связи с историей",
+              async () => {
+                content.inert = true;
+                try {
+                  kind = "Врачи";
+                  query = "";
+                  await saveDirectory(info);
+                } catch {
+                  kind = "ДМС";
+                  review.textContent =
+                    "Не удалось подтвердить сохранение. Откройте раздел заново.";
+                } finally {
+                  content.inert = false;
+                }
+              },
+              review,
+            );
+          return;
+        }
         await checkDirectory(incoming);
         const identity = (r) =>
           JSON.stringify([
@@ -2300,6 +2539,12 @@ function privatePage(profile = false) {
                 line,
               );
           }
+          if (kind === "Врачи")
+            doctorTimeline(card, r, (visitLinks) =>
+              saveDirectory(
+                state.info.map((x) => (x === r ? { ...r, visitLinks } : x)),
+              ),
+            );
           btn(
             profile ? "Изменить профиль" : "Редактировать",
             () => edit(r),
