@@ -753,7 +753,7 @@ function inboxPage() {
           status: f.added > 0 ? "done" : "pending",
           serverChecked: Number.isInteger(f.added),
           comment: f.added > 0
-            ? "С iPhone · добавлено на графики " + f.added + ". Проверьте остальные строки в оригинале."
+            ? "С iPhone · добавлено результатов: " + f.added + ". Проверьте остальные строки в оригинале."
             : f.added === 0 ? "С iPhone · новых однозначных значений нет. Проверьте документ." : "С iPhone",
         };
         await save([...state.info, item]);
@@ -936,7 +936,7 @@ function inboxPage() {
     btn("Отозвать ключ", () => manage(false), panel);
     el(
       "small",
-      "Сервер проверяет PDF с текстом и отдельные фото анализа мочи Archimedes без отправки в OpenAI. Для фото поддерживаются только pH и плотность при совпадении шаблона. Сверьте графики после синхронизации и проверьте остальные строки вручную.",
+      "Сервер проверяет PDF с текстом и фото ОАМ по двум шаблонам без отправки в OpenAI. После синхронизации числа и диапазоны видны на графиках, текстовые результаты — в разделе «ОАМ · качественные результаты». Сверьте пропущенные строки с оригиналом.",
       panel,
     );
   }
@@ -4617,7 +4617,7 @@ function records(key, fields) {
       ({ x }) =>
         !(
           key === "lab" &&
-          (x.labMeasure === true ||
+          (x.labMeasure === true || x.labObservation === true ||
             x.labReference === true ||
             x.reportIndex === true ||
             x.therapySource === true ||
@@ -5489,6 +5489,23 @@ function renderLabTrends() {
   }
   const openSource = (point) =>
     showLabSources(point, docsByPoint.get(keys.get(point)) ?? []);
+  const observations = data.lab.filter(r => r.labObservation === true && !disputed.has(keys.get(r)))
+    .sort((a,b) => String(b.Дата).localeCompare(String(a.Дата)));
+  if (observations.length) {
+    const box = el("details", "", panel);
+    el("summary", "ОАМ · качественные результаты", box);
+    const select = el("select", "", box);
+    select.setAttribute("aria-label", "Качественный показатель мочи");
+    for (const name of [...new Set(observations.map(r => r.Показатель))].sort())
+      select.add(new Option(name, name));
+    const history = el("div", "", box);
+    select.onchange = () => {
+      history.replaceChildren();
+      for (const point of observations.filter(r => r.Показатель === select.value))
+        btn(String(point.Дата).split("-").reverse().join(".") + " · " + point.Значение, () => openSource(point), history);
+    };
+    select.onchange();
+  }
   for (const r of all) {
     if (disputed.has(keys.get(r))) continue;
     const key = labSeriesKey(r);
@@ -6012,6 +6029,7 @@ function missingReports() {
         record.labDocument ||
         record.therapySource ||
         record.labMeasure ||
+        record.labObservation ||
         record.labPlan ||
         record.labReference ||
         record.reportIndex
