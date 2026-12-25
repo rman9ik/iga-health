@@ -909,3 +909,11 @@ button.doc-list-button {
 .visit-select label:not([hidden]) {display:flex;align-items:center;gap:.65rem;padding:.55rem .25rem;overflow-wrap:anywhere}
 .visit-select label[hidden] {display:none}
 .visit-select input[type=checkbox] {flex:none;width:1.2rem;height:1.2rem;min-height:0;margin:0}
+
+.inbox-open{display:block;width:100%;margin:1rem 0;border:0;border-radius:16px;background:linear-gradient(110deg,#2453a5,#6941ac);color:#fff;font-weight:700;padding:1rem}
+.intake-upload{padding:1rem;background:var(--card);border-radius:18px;border:1px solid var(--line)}
+.intake :is(small,strong){display:block;margin:.6rem 0}
+.intake input,.intake textarea{width:100%;min-width:0;max-width:100%}
+.intake article,.intake button,.intake p{overflow-wrap:anywhere;white-space:pre-wrap;max-width:100%}
+.intake article{border-left:4px solid var(--accent)}
+.intake button{margin:.4rem .4rem .4rem 0}

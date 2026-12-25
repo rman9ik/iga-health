@@ -346,7 +346,12 @@ async function enter(owner, address = "", device = false, needsLogin = false) {
   local = device;
   expired = needsLogin;
   email = address;
-  tab = "today";
+  tab =
+    !device &&
+    !needsLogin &&
+    new URLSearchParams(location.search).get("intake") === "queue"
+      ? "inbox"
+      : "today";
   page = 0;
   calendarDay = day = today();
   if (!device && !needsLogin) localStorage.setItem(remembered, owner);
@@ -556,6 +561,11 @@ async function start() {
     email = session.user.email;
     expired = false;
     status();
+    if (tab === "today" && !dirty && db) {
+      if (new URLSearchParams(location.search).get("intake") === "queue")
+        go("inbox");
+      else render();
+    }
     schedule(0);
   } else if (!saved || session) {
     lock();
@@ -602,6 +612,7 @@ const tabs = {
   settings: "Настройки",
 };
 const screens = {
+  inbox: "AI-помощник",
   ...tabs,
   directory: "ДМС и клиники",
   profile: "Профиль",
@@ -617,6 +628,7 @@ const screens = {
   therapy: "План лечения",
 };
 const parents = {
+  inbox: "today",
   directory: "journal",
   profile: "settings",
   guest: "settings",
@@ -634,6 +646,7 @@ function go(screen) {
   if (
     doctor &&
     [
+      "inbox",
       "settings",
       "export",
       "orders",
@@ -666,6 +679,261 @@ function cards(items) {
     button.dataset.destination = screen;
     el("small", caption, button);
   }
+}
+function inboxPage() {
+  if (doctor || local || expired || !auth || !db) return;
+  const owner = db,
+    root = el("section"),
+    active = () =>
+      db === owner && !expired && !doctor && !local && root.isConnected;
+  root.className = "intake";
+  const api = cloud(owner.owner, auth, active);
+  let state;
+  const queue = () => state.info.filter((x) => x.kind === "intake-v1");
+  const labels = {
+    pending: "В очереди",
+    working: "В обработке",
+    review: "Нужно уточнение",
+    done: "Обработано",
+    cancelled: "Отменено",
+  };
+  async function load() {
+    const result = await unpackDirectory(await privateRPC(owner, "directory"));
+    check(active());
+    state = result;
+  }
+  async function save(info) {
+    const packed = await encodeDirectory(info);
+    check(active() && packed[0].content.length < 520000);
+    const result = await unpackDirectory(
+      await privateRPC(owner, "directory", "save", {
+        rev: state.rev,
+        info: packed,
+      }),
+    );
+    check(active() && same(result.info, info));
+    state = result;
+  }
+  async function run(task) {
+    if (!active() || root.inert) return;
+    root.inert = true;
+    const progress = el("p", "Проверяем данные…", root);
+    try {
+      const msg = await task();
+      if (active() && msg !== false) draw(msg);
+    } catch {
+      if (active()) {
+        const alert = el(
+          "p",
+          "Действие не подтверждено. Обновите очередь и проверьте подключение перед повтором.",
+          root,
+        );
+        alert.role = "alert";
+        btn("Обновить очередь", () => run(load), root);
+      }
+    } finally {
+      progress.remove();
+      root.inert = false;
+    }
+  }
+  function update(item, status, fields = {}) {
+    return run(async () => {
+      check(state.info.includes(item));
+      const next = {
+        ...item,
+        ...fields,
+        status,
+        updated: new Date().toISOString(),
+      };
+      await save(state.info.map((v) => (v === item ? next : v)));
+      return labels[status] + " · " + item.ref;
+    });
+  }
+  function draw(message) {
+    root.replaceChildren();
+    const box = el("section", undefined, root);
+    box.className = "intake-upload";
+    el("h3", "Новый документ", box);
+    el(
+      "p",
+      "Выберите один документ или несколько его страниц. PDF, JPEG и PNG до 12 МБ каждый.",
+      box,
+    );
+    const camera = field(box, "Сделать фото", "file");
+    camera.accept = "image/jpeg,image/png";
+    camera.setAttribute("capture", "environment");
+    const files = field(box, "Фото или файлы", "file");
+    files.multiple = true;
+    files.accept = "image/jpeg,image/png,application/pdf";
+    const note = field(box, "Комментарий по желанию", "text");
+    note.maxLength = 300;
+    el(
+      "small",
+      "Файлы хранятся в закрытом облаке. Codex на ПК прочитает их для обновления дневника. Добавленные медицинские записи и документы будут доступны допущенным читателям. Изменения терапии требуют подтверждения.",
+      box,
+    );
+    const status = el("p", message || "", box);
+    status.setAttribute("role", "status");
+    btn(
+      "Отправить на обработку",
+      () => {
+        const picked = [...camera.files, ...files.files];
+        if (!picked.length || picked.length > 10) {
+          status.textContent = "Выберите от 1 до 10 файлов.";
+          return;
+        }
+        if (
+          picked.some(
+            (f) =>
+              !Object.hasOwn(labMime, f.type) ||
+              !f.size ||
+              f.size > labDocumentLimit,
+          )
+        ) {
+          status.textContent =
+            "Нужны PDF, JPEG или PNG до 12 МБ. Для HEIC выберите экспорт в JPEG.";
+          return;
+        }
+        run(async () => {
+          const parts = [];
+          await load();
+          for (const f of picked) {
+            status.textContent =
+              "Проверка файла " + (parts.length + 1) + " из " + picked.length;
+            const buf = checkLabDocument(
+              new Uint8Array(await f.arrayBuffer()),
+              f.type,
+            );
+            const digest = await sha(buf);
+            if (
+              parts.some((p) => p.digest === digest) ||
+              queue().some(
+                (q) =>
+                  q.status !== "cancelled" &&
+                  q.parts.some((p) => p.digest === digest),
+              )
+            ) {
+              status.textContent =
+                "Один из файлов уже добавлен. Уберите повтор и отправьте оставшиеся страницы.";
+              return false;
+            }
+            parts.push({ digest, mime: f.type });
+          }
+          for (const [i, p] of parts.entries()) {
+            status.textContent = "Загрузка " + (i + 1) + " из " + parts.length;
+            await api.uploadInbox(
+              new Uint8Array(await picked[i].arrayBuffer()),
+              p.mime,
+              p.digest,
+            );
+          }
+          const ref = crypto.randomUUID().slice(0, 12),
+            created = new Date().toISOString();
+          const job = {
+            kind: "intake-v1",
+            ref,
+            parts,
+            created,
+            updated: created,
+            status: "pending",
+            comment: note.value.trim(),
+          };
+          check(!queue().some((q) => q.ref === ref));
+          await save([...state.info, job]);
+          return "В очереди · " + ref;
+        });
+      },
+      box,
+    ).className = "primary";
+    const jobs = queue()
+      .reverse()
+      .sort(
+        (a, b) =>
+          Number(["done", "cancelled"].includes(a.status)) -
+          Number(["done", "cancelled"].includes(b.status)),
+      );
+    el("h3", "Заявки · " + jobs.length, root);
+    btn("Обновить очередь", () => run(load), root);
+    if (!jobs.length) el("p", "Очередь пуста", root);
+    const worker = location.hostname === "127.0.0.1";
+    for (const item of jobs) {
+      const card = el("article", undefined, root);
+      el("strong", labels[item.status] + " · " + item.ref, card);
+      el(
+        "small",
+        new Date(item.created).toLocaleString("ru-RU", {
+          timeZone: "Asia/Almaty",
+        }) +
+          " · файлов " +
+          item.parts.length,
+        card,
+      );
+      for (const t of [
+        item.comment && "Комментарий · " + item.comment,
+        item.result && "Codex · " + item.result,
+        item.reply && "Ответ владельца · " + item.reply,
+      ])
+        if (t) el("p", t, card);
+      for (const [i, p] of item.parts.entries()) {
+        const name = "IgA-" + item.ref + "-" + (i + 1) + "." + labMime[p.mime];
+        btn(
+          "Скачать " + name,
+          () =>
+            run(async () => {
+              const bytes = await api.downloadLab(p.digest, p.mime);
+              check(active());
+              download(name, bytes, p.mime);
+              return false;
+            }),
+          card,
+        );
+      }
+      if (item.status === "pending") {
+        if (worker)
+          btn("Начать обработку", () => update(item, "working"), card);
+        btn("Отменить заявку", () => update(item, "cancelled"), card);
+      }
+      if (worker && item.status === "working") {
+        const result = field(card, "Отчёт или вопрос", "textarea");
+        result.maxLength = 1000;
+        for (const [title, next] of [
+          ["Завершить обработку", "done"],
+          ["Запросить уточнение", "review"],
+        ])
+          btn(
+            title,
+            () => {
+              if (!result.value.trim()) {
+                result.focus();
+                return;
+              }
+              update(item, next, { result: result.value.trim(), reply: "" });
+            },
+            card,
+          );
+        btn("Вернуть в очередь", () => update(item, "pending"), card);
+      }
+      if (!worker && item.status === "working")
+        el("p", "Заявку обрабатывает Codex на компьютере.", card);
+      if (item.status === "review") {
+        const reply = field(card, "Ответ для Codex", "textarea");
+        reply.maxLength = 500;
+        btn(
+          "Отправить ответ",
+          () => {
+            if (!reply.value.trim()) {
+              reply.focus();
+              return;
+            }
+            update(item, "pending", { reply: reply.value.trim() });
+          },
+          card,
+        ).className = "primary";
+        btn("Отменить заявку", () => update(item, "cancelled"), card);
+      }
+    }
+  }
+  run(load);
 }
 function overview() {
   const date = today();
@@ -705,6 +973,9 @@ function overview() {
     },
     card,
   ).className = "primary";
+  if (!doctor && !local && !expired && auth)
+    btn("＋ Добавить документ · AI-помощник", () => go("inbox")).className =
+      "inbox-open";
   examReminders(date);
   wellnessCharts(date);
   cards([
@@ -2318,7 +2589,7 @@ function privatePage(profile = false) {
               el("small", entry.name + " · +" + (ids.size - before), review);
             }
           }
-          await checkDirectory(info);
+          await checkDirectory(info.filter((r) => r.kind !== "intake-v1"));
           el(
             "p",
             "Врачей · " +
@@ -2360,7 +2631,9 @@ function privatePage(profile = false) {
             r["Номер договора"],
             r["Номер полиса"],
           ]).toLowerCase();
-        const seen = new Set(state.info.map(identity));
+        const seen = new Set(
+          state.info.filter((r) => r.kind !== "intake-v1").map(identity),
+        );
         const additions = incoming.filter((r) => {
           const k = identity(r);
           if (seen.has(k)) return false;
@@ -3025,6 +3298,7 @@ function render() {
       note(p.m.name + " · сегодня контроль — " + p.m.reviewName);
   }
   ({
+    inbox: inboxPage,
     directory: () => privatePage(false),
     profile: () => privatePage(true),
     guest: guestPage,

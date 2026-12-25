@@ -146,6 +146,17 @@ export function cloud(owner, auth, active) {
   }
   return {
     decode,
+    downloadLab,
+    async uploadInbox(buf, mime, digest) {
+      checkLabDocument(buf, mime);
+      check((await sha(buf)) === digest);
+      await request(labPath(digest, mime, true), {
+        method: "POST",
+        headers: { "Content-Type": mime, "x-upsert": "false" },
+        body: buf,
+      });
+      await downloadLab(digest, mime);
+    },
     async page(after) {
       const params = new URLSearchParams({
         owner_id: "eq." + owner,
