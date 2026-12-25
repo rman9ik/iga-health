@@ -754,6 +754,8 @@ function inboxPage() {
           serverChecked: Number.isInteger(f.added),
           comment: f.added > 0
             ? "С iPhone · добавлено результатов: " + f.added + ". Проверьте остальные строки в оригинале."
+            : f.ocr_status === "ward_review" ? "Дежурный терапевт · сверьте данные пациента и рекомендации с фото. " + (f.ocr_draft || "")
+            : f.ocr_status === "rheumatology_review" ? "Ревматолог · проверьте дату, назначения и дозы по оригиналу."
             : f.ocr_status === "nephrology_incomplete" ? "Нефролог · текст после заголовка рекомендаций не прочитан. Нужна полная страница с назначениями."
             : f.ocr_status === "nephrology_review" ? "Нефролог · проверьте дату осмотра, данные пациента и рекомендации на оригинале."
             : f.ocr_status === "consultation_review" ? "Консультация · проверьте реквизиты и строки назначений на фото."
