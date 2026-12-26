@@ -239,7 +239,7 @@ export function describe(raw) {
   };
 }
 export async function recognize(file, details = false) {
-  const format = details ? describe : cleanText;
+  const format = details?.metadata ? raw=>({...documentFacts(raw),refs:matchPoints(raw,details.day,details.base)}) : details ? describe : cleanText;
   const path = new URL("../vendor/", import.meta.url).href;
   let worker, doc, bitmap;
   async function scan(source) {
@@ -305,3 +305,45 @@ export async function recognize(file, details = false) {
     await doc?.destroy();
   }
 }
+
+/** Only role-labelled lines. Never use the patient line as a clinician. */
+export function documentFacts(raw) {
+  const fields = new Set(), names = new Set();
+  for (const line of raw.normalize("NFKC").split(/[\r\n]+/)) {
+    const s = line.trim().replace(/\s+/g, " ");
+    const org = s.match(/^(?:организация|лаборатория|клиника|медицинская организация)\s*:\s*(.{3,110})$/iu);
+    if (org && !/\d{6}|пациент|иин|фио|https?:/iu.test(org[1])) fields.add(org[1]);
+    const m = s.match(/^(врач|лечащий врач|направивший врач|исполнитель|врач-[а-яё-]+)\s*:\s*([\p{L}-]{2,40} (?:[\p{L}-]{2,40}(?: [\p{L}-]{2,40})?|\p{L}\. ?\p{L}\.))$/iu);
+    if (m && !/не указан|не извест|пациент|отсутствует/iu.test(m[2])) names.add(m[1]+" — "+m[2]);
+  }
+  const known = [[/archimedes|архимедес/iu,"Archimedes Medical Group"],[/immunodal/iu,"IMMUNODAL"],[/инвитро|invitro/iu,"ИНВИТРО"],[/городская поликлиника\s*(?:no|№)\s*1(?!\d).{0,100}алматы/iu,"Городская поликлиника № 1, Алматы"]].filter(([re])=>re.test(raw));
+  return {organization: fields.size===1?[...fields][0]:!fields.size&&known.length===1?known[0][1]:"",
+    staff:[...names].join(". ").slice(0,180)};
+}
+export function relatedSources(entries, refs, docKey) {
+  const lines = s => (s||"").split("\n").filter(Boolean);
+  // An explicit existing reference to a consultation is required. Never infer a prescription by name.
+  return entries.filter(({value:v})=>v?.therapySource && !lines(v.sources).includes(docKey) &&
+    lines(v.sources).some(key=>refs.includes(key)));
+}
+
+
+export function matchPoints(raw,day,base) {
+  if(!day)return [];
+  const flat=raw.normalize("NFKC").replace(/\s+/gu," ");
+  const dates=new Set([...flat.matchAll(/\b(\d\d)\.(\d\d)\.(20\d\d)\b/g)].map(m=>m[3]+"-"+m[2]+"-"+m[1]));
+  if(!dates.has(day)||dates.size!==1)return [];
+  const fields=labFields(raw);
+  if(!fields.startsWith("Анализ крови."))return [];
+  const refs=[];
+  for(const line of fields.split("\n").slice(1)){
+    const match=line.match(/^(.+): ([\d.]+) (.+)$/u);
+    if(!match)continue;
+    const candidates=base.filter(({value:v})=>v?.labMeasure&&v.Дата===day&&
+      v.Показатель.toLowerCase()===match[1]&&v.Единица.toLowerCase()===match[3]);
+    if(candidates.length===1&&Number(candidates[0].value.Значение)===Number(match[2])&&
+      !candidates[0].value["Верхняя граница"])refs.push(candidates[0].key);
+  }
+  return refs;
+}
+

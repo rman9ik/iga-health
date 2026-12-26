@@ -233,6 +233,86 @@ function schedule(delay = 350) {
   clearTimeout(timer);
   timer = setTimeout(run, delay);
 }
+import {recognize, relatedSources} from "./src/recognition.js";
+const joined = (...lists) => [...new Set(lists.flatMap(x=>(x||"").split("\n")).filter(Boolean))].join("\n");
+function sourceChanges(base,key,doc,refs) {
+  const prior=base.find(r=>r.key===key);
+  if(prior && (!prior.value || blocked(prior))) return [];
+  const value={...doc,Связи:joined(doc.Связи,...refs)};
+  const changes=prior && same(prior.value,value)?[]:[change(prior,key,value)];
+  const visits=refs.filter(id=>base.some(r=>r.key===id&&r.value?.["Обследование / врач"]&&!blocked(r)));
+  for(const row of relatedSources(base,visits,key)){
+    if(!blocked(row)) changes.push(change(row,row.key,{...row.value,sources:joined(row.value.sources,key)}));
+  }
+  return changes;
+}
+async function enrichFile(file,doc,base=[]) {
+  const meta=await recognize(file,{metadata:true,day:doc.Дата,base}).catch(()=>({}));
+  return {...doc,Связи:joined(doc.Связи,...(meta.refs||[])),Организация:doc.Организация||meta.organization||"",
+    Описание:[meta.staff,doc.Описание||doc.Название].filter(Boolean).join(". ").slice(0,300)};
+}
+// Import only records already accepted by the server or reviewed by the owner.
+// One origin per pass; conditional local writes protect concurrent edits.
+let linking=false;
+async function linkIntake(target,active){
+  if(linking||doctor||busy||dirty||!active())return;
+  linking=true;
+  try{
+    const base=await target.all(), groups=new Map();
+    for(const r of base){
+      const v=r.value;
+      if(!r.key.startsWith("lab:")||!v||blocked(r)||v.labDocument||!v.phoneDigest||Date.parse(r.modified)<Date.parse("2026-12-26T09:55:00Z")||
+        !/^[a-f0-9]{64}$/.test(v.phoneDigest)||!(v.labMeasure||v["Обследование / врач"]||v.labObservation))continue;
+      const list=groups.get(v.phoneDigest)||[];
+      list.push(r);groups.set(v.phoneDigest,list);
+    }
+    for(const [digest,list] of groups){
+      const refs=list.map(r=>r.key).sort(),v=list[0].value;
+      const ext=v.phoneExt||"pdf",mime=Object.keys(labMime).find(k=>labMime[k]===ext);
+      if(!mime||list.some(r=>(r.value.phoneExt||"pdf")!==ext))continue;
+      const key="lab:file_"+digest;
+      const prior=base.find(r=>r.key===key);
+      if(prior && (!prior.value||blocked(prior)))continue;
+      const docs=base.filter(r=>r.value?.labDocument);
+      const linked=docs.filter(r=>labDocumentLinks(r.value).some(k=>refs.includes(k)));
+      if(linked.some(r=>blocked(r)))continue;
+      let row=prior||linked.find(r=>r.value.intakeDigest===digest);
+      const upgrade=!row&&linked.length===1&&linked[0].value.intakeDigest&&ext==="pdf"&&linked[0].value.fileMime!=="application/pdf"&&labDocumentLinks(linked[0].value).every(k=>refs.includes(k));
+      if(!row&&linked.length&&!upgrade)continue;
+      let doc=row?.value;
+      if(!doc){
+        const bytes=await cloud(target.owner,auth,active).downloadLab(digest,mime);
+        if(!active()||busy||dirty)return;
+        const fileData=encodeLabDocument(bytes);
+        row=docs.find(r=>r.value.fileData===fileData);
+        if(row)doc=row.value;
+        else if(upgrade){
+          row=linked[0];
+          if(await sha(labDocumentBytes(row.value))!==row.value.intakeDigest)continue;
+          doc={...row.value,fileMime:mime,fileData,intakeDigest:digest,"Имя файла":"IgA-"+digest.slice(0,12)+".pdf"};
+        }
+        else{
+          const exam=list.find(r=>r.value["Обследование / врач"])?.value;
+          const title=exam?.["Обследование / врач"]||v.Группа||"Лабораторные исследования";
+          doc=await enrichFile(new Blob([bytes],{type:mime}),{
+            labDocument:true,...(exam?{reportDocument:true}:{}),Дата:exam?.Дата||v.Дата,
+            "Тип даты":"Дата документа",Название:title,Организация:"",
+            Описание:exam?.consultDoctor?"Врач — "+exam.consultDoctor:title+" · "+list.map(r=>r.value.Показатель).filter(Boolean).join(", "),
+            "Имя файла":"IgA-"+digest.slice(0,12)+"."+ext,intakeDigest:digest,fileMime:mime,fileData,Связи:""
+          });
+        }
+      }
+      const writes=sourceChanges(base,row?.key||key,doc,refs);
+      if(!writes.length)continue;
+      if(!active()||busy||dirty||doctor)return;
+      await target.put(writes,base);
+      if(active())schedule();
+      return;
+    }
+  }catch{if(active())$("#notice").textContent="Не удалось связать оригинал. Проверьте очередь при следующей синхронизации."}
+  finally{linking=false}
+}
+
 async function run() {
   const target = db;
   if (!target || local || !navigator.onLine || expired) {
@@ -259,6 +339,7 @@ async function run() {
       attempt = 0;
       verified = true;
       void updateLive(target);
+      void linkIntake(target,active);
     }
   } catch (e) {
     if (target !== db) return;
@@ -1277,6 +1358,7 @@ function inboxPage() {
               });
             }
             for (const [j, v] of values.entries()) {
+              v.phoneDigest=p.digest; v.phoneExt=labMime[p.mime];
               validate(prefix + j, v);
               if (
                 [...data.lab, ...values.slice(0, j)].some(
@@ -5231,11 +5313,26 @@ function labDocumentForm(point) {
         fileMime: mime,
         fileData: encodeLabDocument(bytes),
       };
-      await commit(() => data.lab.push(value));
+      const owner=db;
+      b.textContent="Проверяю документ…";
+      const hash=await sha(bytes);
+      const old=rows.find(r=>r.value?.labDocument&&r.value.fileData===value.fileData);
+      const captured=rows; const doc=old?.value||await enrichFile(file,value,captured.filter(r=>!blocked(r)));
+      if(!f.isConnected||db!==owner)return;
+      if(old&&!link){alert("Этот файл уже сохранён в документах.");return;}
+      await saveChanges(async(target,base)=>{
+        if(base!==captured)throw Error("stale"); const row=base.find(r=>r.value?.labDocument&&r.value.fileData===value.fileData);
+        const key=row?.key||"lab:file_"+hash;
+        if(base.some(r=>r.key===key&&(!r.value||blocked(r)||r.value.fileData!==value.fileData)))throw Error("stale");
+        const refs=base.filter(r=>!blocked(r)&&r.value?.phoneDigest===hash&&r.key.startsWith("lab:")).map(r=>r.key);
+        if(link)refs.push(link);
+        const writes=sourceChanges(base,key,row?.value||doc,refs);
+        if(writes.length)await target.put(writes,base);
+      });
     } catch {
       alert("Не удалось прочитать бланк. Проверьте формат и размер файла.");
     } finally {
-      b.disabled = false;
+      b.textContent="Сохранить бланк"; b.disabled=false;
     }
   };
   btn("Отмена", () => {
@@ -5409,6 +5506,10 @@ function showLabSources(point, documents, report = false) {
         if (!doc || !key) return;
         dialog.close();
         commit(() => {
+          for(const r of relatedSources(rows,[key],keys.get(doc))){
+            const rx=data.lab.find(x=>keys.get(x)===r.key);
+            if(rx&&!blocked(r))rx.sources=joined(rx.sources,keys.get(doc));
+          }
           doc["Связи"] = [...new Set([...labDocumentLinks(doc), key])].join(
             "\n",
           );
@@ -6549,6 +6650,73 @@ function account() {
     }
   }
 }
+function privateBackup(){
+  if(local||doctor||expired||!auth)return;
+  const owner=db,active=()=>owner===db&&!doctor&&!expired&&!local;
+  const api=cloud(owner.owner,auth,active);
+  const status=el("p","");
+  const save=btn("Копия профиля, ДМС и входящих",async()=>{
+    save.disabled=true;
+    try{
+      status.textContent="Проверка личных разделов…";
+      const profile=(await privateRPC(owner,"profile")).info;
+      const directory=(await privateRPC(owner,"directory")).info;
+      const list=(await unpackDirectory({info:directory})).info;
+      const parts=new Map(),files=[],missing=[];
+      for(const r of list)if(r.kind==="intake-v1")for(const p of r.parts||[])parts.set(p.digest,p.mime);
+      for(const {value:v} of await owner.all())if(v?.phoneDigest)parts.set(v.phoneDigest,Object.keys(labMime).find(m=>labMime[m]===(v.phoneExt||"pdf")));
+      let size=0;
+      for(const [digest,mime] of parts){
+        check(active());
+        status.textContent="Оригиналы: "+(files.length+missing.length+1)+" / "+parts.size;
+        try{
+          check(size<80*1024*1024);
+          const bytes=await api.downloadLab(digest,mime);
+          size+=bytes.length;
+          files.push({digest,mime,data:encodeLabDocument(bytes)});
+        }catch{missing.push(digest)}
+      }
+      const body={format:"private-1",owner:owner.owner,profile,directory,files,missing};
+      const checksum=await sha(JSON.stringify(body));
+      check(active());
+      download("IgA-private-"+today()+".json",JSON.stringify({...body,checksum}),"application/json");
+      status.textContent="Оригиналов сохранено: "+files.length+". Не вошло: "+missing.length+". Храните вместе с JSON дневника.";
+    }catch{status.textContent="Копия не создана. Проверьте соединение."}
+    finally{save.disabled=false}
+  });
+  const details=el("details");
+  el("summary","Восстановить пустые личные разделы",details);
+  const input=field(details,"Копия IgA-private","file");input.accept=".json";
+  input.onchange=async()=>{
+    try{
+      const file=input.files[0];check(file&&file.size<=128*1024*1024);
+      const {checksum,...body}=JSON.parse(await file.text());
+      check(body.owner===owner.owner&&body.format==="private-1"&&checksum===await sha(JSON.stringify(body)));
+      const sections=[];
+      for(const section of ["profile","directory"]){
+        const current=await privateRPC(owner,section);
+        if(!current.info.length&&body[section].length)sections.push([section,current.rev]);
+      }
+      if(!sections.length){status.textContent="Нет пустых разделов для восстановления.";return}
+      if(!active()||!confirm("Заполнить только пустые разделы: "+sections.map(([s])=>s==="profile"?"профиль":"ДМС и входящие").join(", ")+"?"))return;
+      if(sections.some(([s])=>s==="directory")){
+        check(!body.missing.length);
+        for(const f of body.files){
+          const bytes=labDocumentBytes({fileData:f.data,fileMime:f.mime});
+          check(await sha(bytes)===f.digest);
+          await api.uploadInbox(bytes,f.mime,f.digest);
+        }
+      }
+      for(const [section,rev] of sections){
+        check(active());
+        const result=await privateRPC(owner,section,"save",{rev,info:body[section]});
+        check(same(result.info,body[section]));
+      }
+      status.textContent="Личные разделы восстановлены.";
+    }catch{status.textContent="Восстановление остановлено. Проверьте профиль, полноту копии и соединение."}
+  };
+}
+
 function exports() {
   note(
     "JSON содержит фотографии и медицинские данные без шифрования. Храните копии в защищённой папке вне репозитория.",
@@ -6559,6 +6727,7 @@ function exports() {
     if (t === db)
       download("IgA-v2-" + today() + ".json", body, "application/json");
   }).className = "primary";
+  privateBackup();
   btn("Копия для возврата к 1.0", () => {
     if (rows.some(blocked))
       return alert("Сохраните JSON v2 и разрешите конфликты.");
@@ -6752,3 +6921,6 @@ else
     $("#notice").textContent =
       "Не удалось открыть дневник. Проверьте доступ к хранилищу браузера и перезагрузите страницу.";
   });
+
+
+
