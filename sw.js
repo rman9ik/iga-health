@@ -1,7 +1,9 @@
-const CACHE = "iga-shell-v2-rc7-routine48";
+const CACHE = "iga-shell-v2-rc7-route49";
 self.addEventListener("push",event=>{
  let d={}
  try{d=event.data.json()}catch{}
+ const route=/^(med|monitor)@\d{4}-\d\d-\d\d@\d\d:\d\d$/.test(d?.kind)?d.kind:""
+ if(route)d.kind=route.split("@")[0]
  const body=d.kind==="test"?"Проверка пройдена. Уведомления работают.":[d.kind==="med"?"Проверьте расписание и отметки приёма.":"",d.exam?"Скоро обследование. Откройте план.":""].filter(Boolean).join(" ")
  const messages=new Map([
   ["monitor","Пора внести недостающие измерения за сегодня."],
@@ -14,16 +16,20 @@ self.addEventListener("push",event=>{
   ["linked","PDF привязан к существующей записи."],
   ["review","Документ требует проверки. Откройте помощника."]
  ])
- event.waitUntil(self.registration.showNotification("IgA",{body:messages.get(d.kind)||body||"Откройте дневник",icon:new URL("icon192.png",self.registration.scope).href}))
+ event.waitUntil(self.registration.showNotification(route?"IgA · "+route.slice(-5):"IgA",{data:{route},body:messages.get(d.kind)||body||"Откройте дневник",icon:new URL("icon192.png",self.registration.scope).href}))
 })
 self.addEventListener("notificationclick",event=>{
  event.notification.close()
  event.waitUntil((async()=>{
- const url=self.registration.scope
+ const url=self.registration.scope,route=event.notification.data?.route
  const windows=await self.clients.matchAll({type:"window"})
- const existing=windows.find(w=>w.url===url)
- if(existing)return existing.focus()
- return self.clients.openWindow(url)
+ const existing=windows.find(w=>w.url===url||w.url.startsWith(url+"?reminder="))
+ if(existing){
+   await existing.focus()
+   if(route)existing.postMessage({type:"iga-reminder",route})
+   return
+ }
+ return self.clients.openWindow(route?url+"?reminder="+encodeURIComponent(route):url)
  })())
 })
 const files = [

@@ -65,6 +65,41 @@ let email = "",
 const configured = /^sb_publishable_[a-zA-Z0-9_-]{15,}$/.test(publishable);
 const doctorMode = new URLSearchParams(location.search).get("doctor");
 const doctor = ["1", "live", "guest"].includes(doctorMode);
+let pendingReminder=new URLSearchParams(location.search).get("reminder")
+function openReminder(){
+  if(!pendingReminder||doctor||local||expired||!db||!data||busy||dirty||document.querySelector("dialog[open]"))return
+  const route=pendingReminder
+  if(!/^(med|monitor)@\d{4}-\d\d-\d\d@([01]\d|2[0-3]):[0-5]\d$/.test(route)){pendingReminder=null;return}
+  const [kind,date,time]=route.split("@")
+  if(!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date>today()){pendingReminder=null;return}
+  if(!rows.length&&!verified)return
+  pendingReminder=null
+  if(new URLSearchParams(location.search).has("reminder"))history.replaceState(null,"",location.pathname)
+  const item=dailyRoutine(date).find(x=>x.time===time&&x.metrics)
+  if(kind==="monitor"&&(!item||routineMissing(item,date).length)){
+    openMeasurements(date,item,time)
+    return
+  }
+  day=date
+  go("med")
+  const targets=[...main.querySelectorAll("article")].filter(a=>a.dataset.slot===kind+time)
+  for(const a of targets){a.style.outline="2px solid #9076ed";a.tabIndex=-1}
+  const target=targets.find(a=>a.dataset.pending==="true")||targets[0]
+  if(target){
+    target.focus({preventScroll:true})
+    target.scrollIntoView({block:"center"})
+  }else note("Пункт на "+time+" больше не найден. Проверьте расписание.")
+}
+navigator.serviceWorker?.addEventListener("message",event=>{
+  if(event.data?.type!=="iga-reminder"||doctor||local)return
+  if(dirty||document.querySelector("dialog[open]")){
+    if(!confirm("Открыть напоминание? Несохранённый ввод будет потерян."))return
+    document.querySelector("dialog[open]")?.close()
+    dirty=false
+  }
+  pendingReminder=event.data.route
+  openReminder()
+})
 const auth =
   !doctor && configured
     ? new AuthClient({
@@ -141,6 +176,7 @@ function display(list) {
   ({ data, keys } = snapshot(rows));
   status();
   render();
+  if(pendingReminder)queueMicrotask(openReminder)
 }
 async function refresh(target, force = false) {
   if (!target || target !== db) return;
@@ -4642,6 +4678,8 @@ function med() {
       el("strong", `${m.time} · ${m.name} · ${m.dose}`, a);
       if(m.doseDetail)el("small",m.doseDetail,a)
       let k = day + "|" + m.id;
+      a.dataset.slot="med"+m.time
+      a.dataset.pending=String(!data.logs[k]?.status)
       el("p", data.logs[k]?.status || "Нет отметки", a);
       let r = el("div", undefined, a);
       r.className = "dose-actions";
@@ -4905,10 +4943,10 @@ function reportButtons(record, card) {
   if (!key || rows.some((r) => r.key === key && blocked(r))) return;
   btn("Прикрепить документ", () => showLabSources(record, linked, true), bar);
 }
-function recordForm(key, fields, editing, routineSlot) {
+function recordForm(key, fields, editing, routineSlot, heading) {
   dirty = true;
   main.replaceChildren();
-  el("h2", editing ? "Изменить запись" : "Новая запись").className =
+  el("h2", heading || (editing ? "Изменить запись" : "Новая запись")).className =
     "screen-title";
   focusScreen();
   const f = el("form");
@@ -4949,15 +4987,23 @@ function routineMissing(item,date){
   const fields={"АД":["АД верхнее","АД нижнее"],"Пульс":["Пульс"],"Вес":["Вес кг"],"Температура":["Температура °C"],"Сатурация":["SpO2 %"],"Самочувствие":["Самочувствие / моча / высыпания"]}
   return (item.metrics||"").split(",").filter(Boolean).filter(m=>!entries.some(x=>fields[m]?.every(k=>String(x[k]??"").trim())))
 }
+function openMeasurements(date,item,time=item?.time){
+  tab="health";page=0
+  const names={"АД":["АД верхнее","АД нижнее"],"Пульс":["Пульс"],"Вес":["Вес кг"],"Температура":["Температура °C"],"Сатурация":["SpO2 %"],"Самочувствие":["Самочувствие / моча / высыпания"]}
+  const list=item?routineMissing(item,date):["АД","Пульс","Вес","Температура","Сатурация"]
+  const fields=healthFields(date).filter(([key])=>["Дата","Время",...list.flatMap(x=>names[x])].includes(key))
+  if(date!==today())fields[1][2]=time
+  recordForm("health",fields,null,item?.time,time+" · "+(item?.title||"Ежедневный контроль"))
+}
 function routineRow(item,date){
   const card=el("article")
+  card.dataset.slot="monitor"+item.time
   el("strong",item.time+" · "+item.title,card)
   if(!item.metrics)return
   const missing=routineMissing(item,date)
   el("p",missing.length?missing.join(", "):"✓ Измерения внесены",card)
   if(!doctor&&date<=today()&&missing.length)btn("Внести измерения",()=>{
-    tab="health";page=0
-    recordForm("health",healthFields(date),null,item.time)
+    openMeasurements(date,item)
   },card)
 }
 function monitorCard(date) {
