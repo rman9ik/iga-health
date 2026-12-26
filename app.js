@@ -4699,18 +4699,21 @@ function doseTime(m,date){
   const rule=(m.timeRules||"").split(",").filter(x=>x&&x.slice(0,10)<=date).sort().pop()
   return rule?rule.slice(11):m.time
 }
-function changeDoseTime(m,date,time,only,next,keep=false){
+function doseExceptionDates(m){
   const old=(m.timeRules||"").split(",").filter(Boolean).sort()
-  const exceptions=new Set(m.doseExceptions===undefined?
+  return new Set(m.doseExceptions===undefined?
     old.filter((r,i)=>old[i+1]?.startsWith(scheduleOffset(r.slice(0,10),1)+"=")).map(r=>r.slice(0,10)):
     m.doseExceptions.split(",").filter(Boolean))
+}
+function changeDoseTime(m,date,time,only,next,keep=false){
+  const exceptions=doseExceptionDates(m)
   const rules=(m.timeRules||"").split(",").filter(x=>x&&(x.slice(0,10)<date||only&&x.slice(0,10)>next))
   if(only){rules.push(next+"="+doseTime(m,next));exceptions.add(date)}
   rules.push(date+"="+time)
   const map=new Map(rules.map(r=>[r.slice(0,10),r.slice(11)]))
   if(!only)for(const d of [...exceptions].sort()){
     if(d<date)continue
-    if(!keep){exceptions.delete(d);continue}
+    if(!keep||keep instanceof Set&&!keep.has(d)){exceptions.delete(d);continue}
     map.set(d,doseTime(m,d))
     map.set(scheduleOffset(d,1),time)
   }
@@ -4745,7 +4748,7 @@ function routineOverlap(a,b){
 function scheduleOffset(date,n){
   return new Date(Date.parse(date)+n*86400000).toISOString().slice(0,10)
 }
-function preserveRoutine(next,rows){
+function routineExceptions(rows){
   const changes=new Map()
   const sorted=rows.filter(x=>!x.lastDay||x.lastDay>=x.Дата).sort((a,b)=>a.Дата.localeCompare(b.Дата))
   for(const [i,row] of sorted.entries()){
@@ -4755,7 +4758,10 @@ function preserveRoutine(next,rows){
     if(row.exception===true||(row.exception===undefined&&row.seriesId&&row.Дата===row.lastDay&&row.seriesUntil!==row.lastDay))
       changes.set(row.Дата,row)
   }
-  for(const d of (next.omissions||"").split(",").filter(Boolean))changes.set(d,null)
+  for(const r of rows)for(const d of (r.omissions||"").split(",").filter(Boolean))changes.set(d,null)
+  return changes
+}
+function preserveRoutine(next,changes){
   let cursor=next.Дата
   const parts=[]
   for(const [date,override] of [...changes].sort(([a],[b])=>a.localeCompare(b))){
@@ -4790,12 +4796,47 @@ function editSchedule(item=null,medicine=false){
   const siblings=()=>availableLabRows("dailyRoutine").filter(x=>(x.seriesId||x.slotId||x.time)===series)
   const omissions=()=>[...new Set(siblings().flatMap(x=>(x.omissions||"").split(",")).filter(d=>d>=cutoff()))]
   const choice=item?el("div",undefined,f):null
+  const changes=!item?new Map():medicine?new Map([...doseExceptionDates(item)].map(d=>[d,doseTime(item,d)?{time:doseTime(item,d)}:null])):routineExceptions(siblings())
+  const boxes=new Map()
+  const selected=()=>new Map([...boxes].filter(([,box])=>box.checked&&!box.disabled).map(([d])=>[d,changes.get(d)]))
+  let refreshChoices=()=>{}
+  if(item)el("strong","Исключения серии",choice)
   const keep=item?field(choice,"Сохранить разовые изменения и отмены","checkbox"):null
   if(item){
     keep.checked=true
     choice.hidden=true
-    el("small","При сохранении учитываются исключения в новом периоде. Снимите галочку, чтобы заменить их новым расписанием. Удаление серии убирает все повторы.",choice)
-    scope.onchange=()=>{choice.hidden=only()}
+    const info=el("small","",choice)
+    keep.parentElement.hidden=!changes.size
+    const reasons=new Map()
+    for(const d of [...changes.keys()].sort()){
+      const change=changes.get(d)
+      const label=shortDate(d)+" · "+(change?[change.time,change.title,change.metrics].filter(Boolean).join(" · "):"Отмена")
+      const box=field(choice,label,"checkbox")
+      reasons.set(d,el("small","",box.parentElement))
+      box.checked=true
+      boxes.set(d,box)
+    }
+    refreshChoices=()=>{
+      choice.hidden=only()
+      if(only())return
+      let count=0
+      for(const [d,box] of boxes){
+        const past=d<cutoff()
+        const outside=!medicine&&(!repeat.checked||d<beginDate.value||endDate.value&&d>endDate.value)
+        box.disabled=!!(past||outside)
+        reasons.get(d).textContent=past?" · До начала изменений":outside?" · Вне нового периода":""
+        box.parentElement.style.opacity=box.disabled?"0.55":"1"
+        if(!box.disabled)count++
+      }
+      const total=selected().size
+      keep.disabled=!count
+      keep.checked=count>0&&total===count
+      keep.indeterminate=total>0&&total<count
+      info.textContent=boxes.size?("Выбрано "+total+" из "+count+". Отмеченные исключения сохранятся. Для остальных дат действует новый график. Удаление серии убирает все повторы с выбранной даты."):"Разовых изменений и отмен нет."
+    }
+    keep.onchange=()=>{for(const box of boxes.values())if(!box.disabled)box.checked=keep.checked;refreshChoices()}
+    for(const box of boxes.values())box.onchange=refreshChoices
+    scope.onchange=refreshChoices
   }
   const related=x=>x!==item&&(!x.lastDay||x.lastDay>=cutoff())&&(x.seriesId||x.slotId||x.time)===series
   function splitRoutine(){
@@ -4844,8 +4885,11 @@ function editSchedule(item=null,medicine=false){
         beginDate.min=item?cutoff():today()
         options.hidden=endDate.disabled=only()||!repeat.checked
       }
-      if(scope)scope.onchange=()=>{choice.hidden=only();refreshDates()}
-      repeat.onchange=refreshDates
+      if(scope)scope.onchange=()=>{refreshDates();refreshChoices()}
+      repeat.onchange=()=>{refreshDates();refreshChoices()}
+      beginDate.oninput=endDate.oninput=refreshChoices
+      beginDate.onchange=()=>{endDate.min=beginDate.value;refreshChoices()}
+      endDate.onchange=refreshChoices
       refreshDates()
     }
     el("strong","Показатели для мониторинга",f)
@@ -4861,7 +4905,8 @@ function editSchedule(item=null,medicine=false){
     const t=time.value
     if(medicine){
       if(data.meds.some(m=>m!==item&&scheduled(m,start)&&m.name===item.name&&doseTime(m,start)===t))return alert("Такой приём уже есть.")
-      return commit(()=>changeDoseTime(item,start,t,only(),tomorrow,keep.checked))
+      const saved=new Set(selected().keys())
+      return commit(()=>changeDoseTime(item,start,t,only(),tomorrow,saved))
     }
     if(!title.value.trim())return title.focus()
     const single=only()||!repeat.checked
@@ -4883,13 +4928,14 @@ function editSchedule(item=null,medicine=false){
     if(item&&(!item.lastDay||item.seriesId||item.Дата!==item.lastDay))next.seriesId=series
     next.exception=!!only()
     next.seriesMask=only()?(item.seriesMask||mask):mask
-    next.omissions=item&&keep.checked?omissions().filter(d=>d>=first&&(!until||d<=until)).join(","):""
-    const parts=item&&!single&&keep.checked?preserveRoutine(next,siblings()):[next]
+    const saved=selected()
+    next.omissions=only()?omissions().join(","):[...saved].filter(([,v])=>!v).map(([d])=>d).join(",")
+    const parts=item&&!single&&saved.size?preserveRoutine(next,saved):[next]
     if(!parts.some(p=>routineOverlap(p,p)))return alert("После отмен в этом периоде нет событий. Измените даты или снимите сохранение исключений.")
     if(availableLabRows("dailyRoutine").some(x=>x!==item&&!(item&&related(x))&&parts.some(p=>p.time===x.time&&routineOverlap(p,x))))return alert("В один из выбранных дней на это время уже есть событие.")
     commit(()=>{
       if(item)splitRoutine()
-      if(item&&!only())for(const x of siblings())x.omissions=""
+      if(item&&!only())for(const x of siblings())x.omissions=(x.omissions||"").split(",").filter(d=>d<cutoff()).join(",")
       if(!only()){
         const active=parts.find(p=>routineOverlap(p,p))
         const d=new Date(active.Дата)
