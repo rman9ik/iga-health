@@ -4235,11 +4235,12 @@ function pushPanel(){
  fields.monitor.type="checkbox"
  fields.monitor.checked=state.options?state.options.monitor===true:true
  const routine=dailyRoutine(today())
- monitorLabel.append(routine.length?" Мониторинг и режим по расписанию":" Ежедневный контроль самочувствия")
+ const planned=availableLabRows("dailyRoutine").some(x=>x.Дата<=today())
+ monitorLabel.append(planned?" Мониторинг и режим по расписанию":" Ежедневный контроль самочувствия")
  const monitorTime=field(panel,"Время контроля · Алматы","time",state.options?.monitorTime||"09:00",true)
- if(routine.length){
+ if(planned){
    monitorTime.parentElement.hidden=true
-   el("small",routine.map(x=>x.time).join(" · "),panel)
+   el("small",routine.map(x=>x.time).join(" · ")||"Сегодня событий нет",panel)
  }
  for(const [id,label] of Object.entries({med:"Лекарства по расписанию",repeat:"Повтор через 15 и 30 минут без отметки",exam:"Обследования за 3 дня и за день в 09:00",stock:"Запас лекарств за 7 дней до окончания",docs:"Результаты обработки документов с iPhone"})){
  const l=el("label",undefined,panel),input=fields[id]=el("input",undefined,l)
@@ -4719,6 +4720,16 @@ function dailyMeds(date) {
       !disputed.has("logs:" + date + "|" + m.id),
   );
 }
+function routineOverlap(a,b){
+  const first=a.Дата>b.Дата?a.Дата:b.Дата
+  const last=[a.lastDay||"9999-12-31",b.lastDay||"9999-12-31"].sort()[0]
+  const d=new Date(first)
+  for(let i=0;i<7&&d.getUTCFullYear()<=9999&&d.toISOString().slice(0,10)<=last;i++,d.setUTCDate(d.getUTCDate()+1)){
+    const n=String(d.getUTCDay())
+    if((a.weekdays||"1234560").includes(n)&&(b.weekdays||"1234560").includes(n))return true
+  }
+  return false
+}
 function editSchedule(item=null,medicine=false){
   if(doctor||day<today())return
   const start=day
@@ -4749,9 +4760,29 @@ function editSchedule(item=null,medicine=false){
   const title=medicine?null:field(f,"Название","text",item?.title||"",true)
   const time=field(f,"Время","time",medicine?doseTime(item,start):item?.time||"",true)
   const checks=[]
-  let repeat
+  let repeat,beginDate,endDate
+  const weekdays=[]
   if(!medicine){
-    if(!item){repeat=field(f,"Повторять ежедневно","checkbox");repeat.checked=true}
+    if(!item){
+      beginDate=field(f,"Дата начала","date",start,true)
+      beginDate.min=today()
+      repeat=field(f,"Повторять","checkbox")
+      repeat.checked=true
+      const options=el("div",undefined,f)
+      el("strong","Дни недели",options)
+      const group=el("div",undefined,options)
+      group.style.cssText="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0"
+      for(const [i,label] of ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].entries()){
+        const box=field(group,label,"checkbox")
+        box.checked=true
+        box.parentElement.style.cssText="display:flex;flex-direction:column;align-items:center;flex:1;min-width:30px"
+        weekdays.push([String((i+1)%7),box])
+      }
+      endDate=field(options,"Последний день включительно · можно оставить пустым","date")
+      beginDate.onchange=()=>{endDate.min=beginDate.value}
+      beginDate.onchange()
+      repeat.onchange=()=>{options.hidden=endDate.disabled=!repeat.checked}
+    }
     el("strong","Показатели для мониторинга",f)
     for(const name of ["АД","Пульс","Вес","Температура","Сатурация","Самочувствие"]){
       const box=field(f,name,"checkbox")
@@ -4770,20 +4801,30 @@ function editSchedule(item=null,medicine=false){
     }
     if(!title.value.trim())return title.focus()
     const single=item?only():!repeat.checked
-    const end=single?start:"9999-12-31"
-    if(availableLabRows("dailyRoutine").some(x=>x!==item&&!(item&&related(x))&&x.time===t&&x.Дата<=end&&(!x.lastDay||x.lastDay>=start&&x.lastDay>=x.Дата)))return alert("В это время уже есть событие. Выберите другое время.")
+    const first=item?start:beginDate.value
+    const mask=item?(item.weekdays||"1234560"):single?"1234560":weekdays.filter(([,box])=>box.checked).map(([n])=>n).join("")
+    if(!mask)return alert("Выберите хотя бы один день недели.")
+    const until=item?(item.seriesUntil??item.lastDay??""):single?first:endDate.value
+    const period={Дата:first,weekdays:mask,seriesUntil:until}
+    if(single||until)period.lastDay=single?first:until
+    if(!routineOverlap(period,period))return alert("В выбранном периоде нет отмеченных дней недели.")
+    if(availableLabRows("dailyRoutine").some(x=>x!==item&&!(item&&related(x))&&x.time===t&&routineOverlap(period,x)))return alert("В один из выбранных дней на это время уже есть событие.")
     const metrics=checks.filter(([,box])=>box.checked).map(([name])=>name).join(",")
     const minutes=Number(t.slice(0,2))*60+Number(t.slice(3))
     const clock=n=>String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0")
     const sameTime=item?.time===t&&item.metrics
-    const next={dailyRoutine:true,Дата:start,time:t,title:title.value.trim(),metrics,
+    const next={dailyRoutine:true,...period,time:t,title:title.value.trim(),metrics,
       event:metrics?"monitor":"routine",slotId:item?.slotId||item?.time||id(),
       from:metrics?(sameTime?item.from:clock(Math.max(0,minutes-30))):"",
       until:metrics?(sameTime?item.until:clock(Math.min(1440,minutes+30))):""}
-    if(single)next.lastDay=start
     if(item&&(!item.lastDay||item.seriesId||item.Дата!==item.lastDay))next.seriesId=series
     commit(()=>{
       if(item)splitRoutine()
+      else{
+        const d=new Date(first)
+        while(!mask.includes(String(d.getUTCDay())))d.setUTCDate(d.getUTCDate()+1)
+        day=d.toISOString().slice(0,10)
+      }
       if(item?.Дата===start){delete item.lastDay;Object.assign(item,next)}
       else{
         data.lab.push(next)
@@ -5160,7 +5201,8 @@ function recordForm(key, fields, editing, routineSlot, heading) {
   });
 }
 function dailyRoutine(date){
-  return availableLabRows("dailyRoutine").filter(x=>x.Дата<=date&&(!x.lastDay||date<=x.lastDay)&&typeof x.time==="string").sort((a,b)=>a.time.localeCompare(b.time))
+  const weekday=String(new Date(date).getUTCDay())
+  return availableLabRows("dailyRoutine").filter(x=>x.Дата<=date&&(!x.lastDay||date<=x.lastDay)&&(!x.weekdays||x.weekdays.includes(weekday))&&typeof x.time==="string").sort((a,b)=>a.time.localeCompare(b.time))
 }
 function routineMissing(item,date){
   const entries=data.health.filter(x=>x.Дата===date&&(x.routineSlot?x.routineSlot===(item.slotId||item.time):x.Время>=item.from&&x.Время<item.until))
@@ -5179,6 +5221,7 @@ function routineRow(item,date){
   const card=el("article")
   card.dataset.slot=(item.metrics?"monitor":"routine")+item.time
   el("strong",item.time+" · "+item.title,card)
+  if(item.weekdays&&item.Дата!==item.lastDay)el("small"," · "+(item.weekdays.length===7?"Ежедневно":[...item.weekdays].map(n=>["Вс","Пн","Вт","Ср","Чт","Пт","Сб"][n]).join(", "))+(item.seriesUntil?" по "+shortDate(item.seriesUntil):""),card)
   if(!doctor&&date>=today())btn("Изменить или убрать",()=>editSchedule(item),card)
   if(!item.metrics)return
   const missing=routineMissing(item,date)
