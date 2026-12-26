@@ -4466,7 +4466,7 @@ function therapyPlan() {
         days.length === 7
           ? "ежедневно"
           : days.map((d) => week[d]).join(", ") || "дни не указаны";
-      el("span", [m.time || "Без времени", m.dose, freq].join(" · "), summary);
+      el("span", [doseTime(m,date) || "В расписании нет", m.dose, freq].join(" · "), summary);
       if (m.startDate || m.endDate)
         el(
           "small",
@@ -4482,8 +4482,8 @@ function therapyPlan() {
       const status = disputed.has("logs:" + ref)
         ? "Конфликт отметок"
         : data.logs[ref]?.status ||
-          (scheduled(m, date) ? "Нет отметки" : "Сегодня не запланировано");
-      el("p", m.time + " · " + status, card);
+          (scheduled(m, date)&&doseTime(m,date) ? "Нет отметки" : "Сегодня не запланировано");
+      el("p", (data.logs[ref]?.time||doseTime(m,date)||"—") + " · " + status, card);
       if (m.tracking !== "daily-unit" && m.source)
         el("small", "Источник · " + m.source, card);
       const dates = Object.keys(data.logs)
@@ -4678,7 +4678,7 @@ function recordDose(m, date, status) {
         date,
         name: m.name,
         dose: m.dose,
-        time: m.time,
+        time: doseTime(m,date)||m.time,
         status,
         recorded: new Date().toISOString(),
       };
@@ -4694,6 +4694,16 @@ function recordDose(m, date, status) {
     }
   });
 }
+function doseTime(m,date){
+  const rule=(m.timeRules||"").split(",").filter(x=>x&&x.slice(0,10)<=date).sort().pop()
+  return rule?rule.slice(11):m.time
+}
+function changeDoseTime(m,date,time,only,next){
+  const rules=(m.timeRules||"").split(",").filter(x=>x&&(x.slice(0,10)<date||only&&x.slice(0,10)>next))
+  if(only)rules.push(next+"="+doseTime(m,next))
+  rules.push(date+"="+time)
+  m.timeRules=rules.sort().join(",")
+}
 function dailyMeds(date) {
   const disputed = new Set(rows.filter(blocked).map((r) => r.key));
   const paused = new Set(
@@ -4703,7 +4713,7 @@ function dailyMeds(date) {
   );
   return data.meds.filter(
     (m) =>
-      scheduled(m, date) &&
+      scheduled(m, date) && doseTime(m,date) &&
       !paused.has(m.id) &&
       !disputed.has("meds:" + m.id) &&
       !disputed.has("logs:" + date + "|" + m.id),
@@ -4716,15 +4726,32 @@ function editSchedule(item=null,medicine=false){
   main.replaceChildren()
   el("h2",medicine?item.name:item?"Изменить событие":"Новое событие").className="screen-title"
   focusScreen()
-  note(medicine?"Изменения действуют для всего назначения. История отметок сохранится.":"С "+start+". Без выбранных показателей это обычное напоминание.")
+  note(shortDate(start)+" · "+(medicine?"Отметки и само назначение сохранятся.":"Без показателей это обычное напоминание."))
   const f=el("form")
+  const scope=item?el("select",undefined,el("label","Применить изменение или удаление",f)):null
+  if(scope){
+    el("option","Только этот день",scope).value="one"
+    if(medicine||item.lastDay!==item.Дата||item.seriesId)el("option","С этого дня и далее",scope).value="all"
+    scope.style.width="100%"
+  }
+  const tomorrow=new Date(Date.parse(start)+86400000).toISOString().slice(0,10)
+  const only=()=>scope?.value==="one"
+  const series=item?.seriesId||item?.slotId||item?.time
+  const related=x=>x!==item&&x.Дата>start&&(x.seriesId||x.slotId||x.time)===series
+  function splitRoutine(){
+    if(only()){
+      if(!item.lastDay||item.lastDay>start)data.lab.push({...item,Дата:tomorrow,seriesId:series,slotId:series})
+    }else{
+      for(const x of availableLabRows("dailyRoutine").filter(related))x.lastDay=previous
+    }
+    item.lastDay=previous
+  }
   const title=medicine?null:field(f,"Название","text",item?.title||"",true)
-  const time=field(f,"Время","time",item?.time||"",true)
+  const time=field(f,"Время","time",medicine?doseTime(item,start):item?.time||"",true)
   const checks=[]
   let repeat
   if(!medicine){
-    repeat=field(f,"Повторять ежедневно","checkbox")
-    repeat.checked=!item?.lastDay
+    if(!item){repeat=field(f,"Повторять ежедневно","checkbox");repeat.checked=true}
     el("strong","Показатели для мониторинга",f)
     for(const name of ["АД","Пульс","Вес","Температура","Сатурация","Самочувствие"]){
       const box=field(f,name,"checkbox")
@@ -4738,12 +4765,13 @@ function editSchedule(item=null,medicine=false){
     e.preventDefault()
     const t=time.value
     if(medicine){
-      if(data.meds.some(m=>m!==item&&m.enabled&&m.name===item.name&&m.time===t))return alert("Такой приём уже есть.")
-      return commit(()=>{item.time=t})
+      if(data.meds.some(m=>m!==item&&scheduled(m,start)&&m.name===item.name&&doseTime(m,start)===t))return alert("Такой приём уже есть.")
+      return commit(()=>changeDoseTime(item,start,t,only(),tomorrow))
     }
     if(!title.value.trim())return title.focus()
-    const end=repeat.checked?"9999-12-31":start
-    if(availableLabRows("dailyRoutine").some(x=>x!==item&&x.time===t&&x.Дата<=end&&(!x.lastDay||x.lastDay>=start&&x.lastDay>=x.Дата)))return alert("В это время уже есть событие. Выберите другое время.")
+    const single=item?only():!repeat.checked
+    const end=single?start:"9999-12-31"
+    if(availableLabRows("dailyRoutine").some(x=>x!==item&&!(item&&related(x))&&x.time===t&&x.Дата<=end&&(!x.lastDay||x.lastDay>=start&&x.lastDay>=x.Дата)))return alert("В это время уже есть событие. Выберите другое время.")
     const metrics=checks.filter(([,box])=>box.checked).map(([name])=>name).join(",")
     const minutes=Number(t.slice(0,2))*60+Number(t.slice(3))
     const clock=n=>String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0")
@@ -4752,18 +4780,19 @@ function editSchedule(item=null,medicine=false){
       event:metrics?"monitor":"routine",slotId:item?.slotId||item?.time||id(),
       from:metrics?(sameTime?item.from:clock(Math.max(0,minutes-30))):"",
       until:metrics?(sameTime?item.until:clock(Math.min(1440,minutes+30))):""}
-    if(!repeat.checked)next.lastDay=start
+    if(single)next.lastDay=start
+    if(item&&(!item.lastDay||item.seriesId||item.Дата!==item.lastDay))next.seriesId=series
     commit(()=>{
+      if(item)splitRoutine()
       if(item?.Дата===start){delete item.lastDay;Object.assign(item,next)}
       else{
-        if(item)item.lastDay=previous
         data.lab.push(next)
       }
     })
   }
   if(item)btn("Убрать из расписания",()=>{
-    if(confirm(medicine?"Отключить все приёмы этого назначения и напоминания? Отметки сохранятся.":"Удалить событие с "+start+" и все последующие повторы? Измерения сохранятся.")){
-      commit(()=>{if(medicine)item.enabled=false;else item.lastDay=previous})
+    if(confirm("Убрать событие и напоминания "+(only()?"только на "+shortDate(start):"с "+shortDate(start)+" и далее")+"? История сохранится.")){
+      commit(()=>{if(medicine)changeDoseTime(item,start,"",only(),tomorrow);else splitRoutine()})
     }
   })
   btn("Отмена",render)
@@ -4811,14 +4840,14 @@ function med() {
   pr.max = active.length || 1;
   pr.value = done;
   [...routine,...active]
-    .sort((a, b) => a.time.localeCompare(b.time))
+    .sort((a, b) => doseTime(a,day).localeCompare(doseTime(b,day)))
     .forEach((m) => {
       if(m.dailyRoutine===true)return routineRow(m,day)
       let a = el("article");
-      el("strong", `${m.time} · ${m.name} · ${m.dose}`, a);
+      el("strong", `${doseTime(m,day)} · ${m.name} · ${m.dose}`, a);
       if(m.doseDetail)el("small",m.doseDetail,a)
       let k = day + "|" + m.id;
-      a.dataset.slot="med"+m.time
+      a.dataset.slot="med"+doseTime(m,day)
       a.dataset.pending=String(!data.logs[k]?.status)
       el("p", data.logs[k]?.status || "Нет отметки", a);
       let r = el("div", undefined, a);
@@ -4856,7 +4885,7 @@ function orders() {
     }
     el(
       "p",
-      `${m.time || "Время не задано"} · ${m.dose} · ${courseStatus(m, day) || "Активно"}`,
+      `${doseTime(m,day) || "Вне расписания"} · ${m.dose} · ${courseStatus(m, day) || "Активно"}`,
       a,
     );
     if (m.startDate || m.endDate) {
@@ -4918,7 +4947,7 @@ function editMed(m) {
   let f = el("form"),
     name = field(f, "Препарат", "text", m.name, true),
     dose = field(f, "Доза", "text", m.dose, true),
-    time = field(f, "Время", "time", m.time, true),
+    time = field(f, "Время", "time", doseTime(m,today())||m.time, true),
     source = field(
       f,
       "Источник / дата подтверждения врача",
@@ -4926,6 +4955,7 @@ function editMed(m) {
       m.source,
       true,
     );
+  const restore=m.timeRules?field(f,"Установить указанное время с сегодняшнего дня и отменить будущие исключения","checkbox"):null
   const startDate = field(f, "Начало курса", "date", m.startDate),
     endDate = field(f, "Последний день курса", "date", m.endDate);
   el(
@@ -4979,6 +5009,10 @@ function editMed(m) {
         days,
         enabled: en.checked,
       };
+      if(m.timeRules){
+        n.time=m.time
+        if(restore.checked||time.value!==(doseTime(m,today())||m.time))changeDoseTime(n,today(),time.value,false)
+      }
       if (startDate.value) n.startDate = startDate.value;
       else delete n.startDate;
       if (endDate.value) n.endDate = endDate.value;
