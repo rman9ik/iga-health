@@ -5254,6 +5254,58 @@ function labDialog(title) {
   dialog.showModal();
   return dialog;
 }
+function replaceDocument(doc) {
+  const owner = db, key = keys.get(doc);
+  if (doctor || !owner || !key || busy) return;
+  const dialog = labDialog("Замена файла");
+  el("strong", shortDate(doc.Дата) + " · " + doc.Название, dialog);
+  el("p", doc["Имя файла"], dialog);
+  el("p", "Дата, описание и все ссылки сохранятся. Новый файл увидят и читатели с доступом к дневнику.", dialog);
+  const input = field(dialog, "Новый файл", "file");
+  input.accept = ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png";
+  const status = el("p", "PDF, JPEG или PNG до 12 МБ", dialog);
+  status.setAttribute("role", "status");
+  let next;
+  const save = btn("Подтвердить замену", async () => {
+    if (!next || doctor || owner !== db || busy || !dialog.open) return;
+    const value = next;
+    dialog.close();
+    await saveChanges(async (target, base) => {
+      const row = base.find(r => r.key === key);
+      if (target !== owner || !row || blocked(row) || !same(row.value, doc))
+        throw Error("stale");
+      await target.put([change(row, key, value)], base);
+    });
+  }, dialog);
+  save.disabled = true;
+  input.onchange = async () => {
+    next = null;
+    save.disabled = true;
+    const file = input.files[0];
+    if (!file) return;
+    status.textContent = "Проверяю файл…";
+    try {
+      check(file.size > 0 && file.size <= labDocumentLimit);
+      const ext = file.name.split(".").pop().toLowerCase();
+      const mime = Object.keys(labMime).find(m => labMime[m] === (ext === "jpeg" ? "jpg" : ext));
+      const bytes = checkLabDocument(new Uint8Array(await file.arrayBuffer()), mime);
+      if (!dialog.open || input.files[0] !== file) return;
+      if (mime === "application/pdf")
+        check(new TextDecoder().decode(bytes.slice(-2048)).includes("%%EOF"));
+      const fileData = encodeLabDocument(bytes);
+      if (data.lab.some(v => v.labDocument && v.fileData === fileData)) {
+        status.textContent = "Этот файл уже есть в дневнике.";
+        return;
+      }
+      next = { ...doc, fileMime: mime, fileData, "Имя файла": file.name };
+      status.textContent = "Новый файл · " + file.name;
+      save.disabled = false;
+    } catch {
+      if (input.files[0] === file)
+        status.textContent = "Проверьте файл. Нужен PDF, JPEG или PNG до 12 МБ.";
+    }
+  };
+}
 function showLabDocument(doc) {
   const dialog = labDialog(doc["Название"]);
   el(
@@ -6307,6 +6359,8 @@ function photo() {
             ),
           buttons,
         );
+        if (doc && !doctor)
+          btn("Заменить файл", () => replaceDocument(doc), buttons);
         if (x) photoCard(x, item.i, card);
       }
       offset += 12;
