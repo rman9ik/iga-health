@@ -4742,14 +4742,17 @@ function editSchedule(item=null,medicine=false){
   const scope=item?el("select",undefined,el("label","Применить изменение или удаление",f)):null
   if(scope){
     el("option","Только этот день",scope).value="one"
-    if(medicine||item.lastDay!==item.Дата||item.seriesId)el("option","С этого дня и далее",scope).value="all"
+    el("option","С этого дня и далее",scope).value="all"
+    if(!medicine&&start>today())el("option","Вся серия с сегодняшнего дня",scope).value="series"
     scope.style.width="100%"
   }
   const tomorrow=new Date(Date.parse(start)+86400000).toISOString().slice(0,10)
   const only=()=>scope?.value==="one"
   const series=item?.seriesId||item?.slotId||item?.time
-  const related=x=>x!==item&&x.Дата>start&&(x.seriesId||x.slotId||x.time)===series
+  const cutoff=()=>scope?.value==="series"?today():start
+  const related=x=>x!==item&&(!x.lastDay||x.lastDay>=cutoff())&&(x.seriesId||x.slotId||x.time)===series
   function splitRoutine(){
+    const previous=new Date(Date.parse(cutoff())-86400000).toISOString().slice(0,10)
     if(only()){
       if(!item.lastDay||item.lastDay>start)data.lab.push({...item,Дата:tomorrow,seriesId:series,slotId:series})
     }else{
@@ -4763,25 +4766,37 @@ function editSchedule(item=null,medicine=false){
   let repeat,beginDate,endDate
   const weekdays=[]
   if(!medicine){
-    if(!item){
-      beginDate=field(f,"Дата начала","date",start,true)
-      beginDate.min=today()
-      repeat=field(f,"Повторять","checkbox")
-      repeat.checked=true
-      const options=el("div",undefined,f)
+    {
+      const dates=el("div",undefined,f)
+      const hint=item?el("small","Чтобы изменить дни и даты, выберите «С этого дня и далее».",f):null
+      if(item){
+        el("p","Новый график заменит повторы и исключения с выбранной границы. До новой даты начала будет перерыв.",dates)
+      }
+      beginDate=field(dates,"Дата начала","date",start,true)
+      repeat=field(dates,"Повторять","checkbox")
+      repeat.checked=!item||!!item.seriesId||item.lastDay!==item.Дата
+      const options=el("div",undefined,dates)
       el("strong","Дни недели",options)
       const group=el("div",undefined,options)
       group.style.cssText="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0"
       for(const [i,label] of ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].entries()){
         const box=field(group,label,"checkbox")
-        box.checked=true
+        box.checked=(item?.weekdays||"1234560").includes(String((i+1)%7))
         box.parentElement.style.cssText="display:flex;flex-direction:column;align-items:center;flex:1;min-width:30px"
         weekdays.push([String((i+1)%7),box])
       }
-      endDate=field(options,"Последний день включительно · можно оставить пустым","date")
+      endDate=field(options,"Последний день включительно · можно оставить пустым","date",item?(item.seriesUntil??item.lastDay??""):"")
       beginDate.onchange=()=>{endDate.min=beginDate.value}
       beginDate.onchange()
-      repeat.onchange=()=>{options.hidden=endDate.disabled=!repeat.checked}
+      const refreshDates=()=>{
+        if(hint)hint.hidden=!only()
+        dates.hidden=beginDate.disabled=repeat.disabled=only()
+        beginDate.min=item?cutoff():today()
+        options.hidden=endDate.disabled=only()||!repeat.checked
+      }
+      if(scope)scope.onchange=refreshDates
+      repeat.onchange=refreshDates
+      refreshDates()
     }
     el("strong","Показатели для мониторинга",f)
     for(const name of ["АД","Пульс","Вес","Температура","Сатурация","Самочувствие"]){
@@ -4790,7 +4805,6 @@ function editSchedule(item=null,medicine=false){
       checks.push([name,box])
     }
   }
-  const previous=new Date(Date.parse(start)-86400000).toISOString().slice(0,10)
   el("button","Сохранить",f).type="submit"
   f.onsubmit=e=>{
     e.preventDefault()
@@ -4800,11 +4814,11 @@ function editSchedule(item=null,medicine=false){
       return commit(()=>changeDoseTime(item,start,t,only(),tomorrow))
     }
     if(!title.value.trim())return title.focus()
-    const single=item?only():!repeat.checked
-    const first=item?start:beginDate.value
-    const mask=item?(item.weekdays||"1234560"):single?"1234560":weekdays.filter(([,box])=>box.checked).map(([n])=>n).join("")
+    const single=only()||!repeat.checked
+    const first=only()?start:beginDate.value
+    const mask=only()?(item.weekdays||"1234560"):single?"1234560":weekdays.filter(([,box])=>box.checked).map(([n])=>n).join("")
     if(!mask)return alert("Выберите хотя бы один день недели.")
-    const until=item?(item.seriesUntil??item.lastDay??""):single?first:endDate.value
+    const until=only()?(item.seriesUntil??item.lastDay??""):single?first:endDate.value
     const period={Дата:first,weekdays:mask,seriesUntil:until}
     if(single||until)period.lastDay=single?first:until
     if(!routineOverlap(period,period))return alert("В выбранном периоде нет отмеченных дней недели.")
@@ -4820,7 +4834,7 @@ function editSchedule(item=null,medicine=false){
     if(item&&(!item.lastDay||item.seriesId||item.Дата!==item.lastDay))next.seriesId=series
     commit(()=>{
       if(item)splitRoutine()
-      else{
+      if(!only()){
         const d=new Date(first)
         while(!mask.includes(String(d.getUTCDay())))d.setUTCDate(d.getUTCDate()+1)
         day=d.toISOString().slice(0,10)
@@ -4832,7 +4846,7 @@ function editSchedule(item=null,medicine=false){
     })
   }
   if(item)btn("Убрать из расписания",()=>{
-    if(confirm("Убрать событие и напоминания "+(only()?"только на "+shortDate(start):"с "+shortDate(start)+" и далее")+"? История сохранится.")){
+    if(confirm("Убрать событие и напоминания "+(only()?"только на "+shortDate(start):"с "+shortDate(cutoff())+" и далее")+"? История сохранится.")){
       commit(()=>{if(medicine)changeDoseTime(item,start,"",only(),tomorrow);else splitRoutine()})
     }
   })
