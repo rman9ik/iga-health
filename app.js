@@ -4699,11 +4699,23 @@ function doseTime(m,date){
   const rule=(m.timeRules||"").split(",").filter(x=>x&&x.slice(0,10)<=date).sort().pop()
   return rule?rule.slice(11):m.time
 }
-function changeDoseTime(m,date,time,only,next){
+function changeDoseTime(m,date,time,only,next,keep=false){
+  const old=(m.timeRules||"").split(",").filter(Boolean).sort()
+  const exceptions=new Set(m.doseExceptions===undefined?
+    old.filter((r,i)=>old[i+1]?.startsWith(scheduleOffset(r.slice(0,10),1)+"=")).map(r=>r.slice(0,10)):
+    m.doseExceptions.split(",").filter(Boolean))
   const rules=(m.timeRules||"").split(",").filter(x=>x&&(x.slice(0,10)<date||only&&x.slice(0,10)>next))
-  if(only)rules.push(next+"="+doseTime(m,next))
+  if(only){rules.push(next+"="+doseTime(m,next));exceptions.add(date)}
   rules.push(date+"="+time)
-  m.timeRules=rules.sort().join(",")
+  const map=new Map(rules.map(r=>[r.slice(0,10),r.slice(11)]))
+  if(!only)for(const d of [...exceptions].sort()){
+    if(d<date)continue
+    if(!keep){exceptions.delete(d);continue}
+    map.set(d,doseTime(m,d))
+    map.set(scheduleOffset(d,1),time)
+  }
+  m.doseExceptions=[...exceptions].sort().join(",")
+  m.timeRules=[...map].map(([d,t])=>d+"="+t).sort().join(",")
 }
 function dailyMeds(date) {
   const disputed = new Set(rows.filter(blocked).map((r) => r.key));
@@ -4730,6 +4742,31 @@ function routineOverlap(a,b){
   }
   return false
 }
+function scheduleOffset(date,n){
+  return new Date(Date.parse(date)+n*86400000).toISOString().slice(0,10)
+}
+function preserveRoutine(next,rows){
+  const changes=new Map()
+  const sorted=rows.filter(x=>!x.lastDay||x.lastDay>=x.Дата).sort((a,b)=>a.Дата.localeCompare(b.Дата))
+  for(const [i,row] of sorted.entries()){
+    const prior=sorted[i-1]
+    if(prior?.lastDay&&row.exception===undefined&&scheduleOffset(prior.lastDay,2)===row.Дата&&row.seriesId)
+      changes.set(scheduleOffset(row.Дата,-1),null)
+    if(row.exception===true||(row.exception===undefined&&row.seriesId&&row.Дата===row.lastDay&&row.seriesUntil!==row.lastDay))
+      changes.set(row.Дата,row)
+  }
+  for(const d of (next.omissions||"").split(",").filter(Boolean))changes.set(d,null)
+  let cursor=next.Дата
+  const parts=[]
+  for(const [date,override] of [...changes].sort(([a],[b])=>a.localeCompare(b))){
+    if(date<cursor||date>(next.lastDay||"9999-12-31"))continue
+    if(cursor<date)parts.push({...next,Дата:cursor,lastDay:scheduleOffset(date,-1)})
+    if(override)parts.push({...override,Дата:date,lastDay:date,exception:true,seriesUntil:next.seriesUntil,weekdays:"1234560",seriesMask:next.weekdays,omissions:next.omissions})
+    cursor=scheduleOffset(date,1)
+  }
+  if(!next.lastDay||cursor<=next.lastDay)parts.push({...next,Дата:cursor})
+  return parts
+}
 function editSchedule(item=null,medicine=false){
   if(doctor||day<today())return
   const start=day
@@ -4750,11 +4787,24 @@ function editSchedule(item=null,medicine=false){
   const only=()=>scope?.value==="one"
   const series=item?.seriesId||item?.slotId||item?.time
   const cutoff=()=>scope?.value==="series"?today():start
+  const siblings=()=>availableLabRows("dailyRoutine").filter(x=>(x.seriesId||x.slotId||x.time)===series)
+  const omissions=()=>[...new Set(siblings().flatMap(x=>(x.omissions||"").split(",")).filter(d=>d>=cutoff()))]
+  const choice=item?el("div",undefined,f):null
+  const keep=item?field(choice,"Сохранить разовые изменения и отмены","checkbox"):null
+  if(item){
+    keep.checked=true
+    choice.hidden=true
+    el("small","При сохранении учитываются исключения в новом периоде. Снимите галочку, чтобы заменить их новым расписанием. Удаление серии убирает все повторы.",choice)
+    scope.onchange=()=>{choice.hidden=only()}
+  }
   const related=x=>x!==item&&(!x.lastDay||x.lastDay>=cutoff())&&(x.seriesId||x.slotId||x.time)===series
   function splitRoutine(){
     const previous=new Date(Date.parse(cutoff())-86400000).toISOString().slice(0,10)
     if(only()){
-      if(!item.lastDay||item.lastDay>start)data.lab.push({...item,Дата:tomorrow,seriesId:series,slotId:series})
+      if(item.seriesUntil===undefined)item.seriesUntil=item.lastDay||""
+      if(item.seriesUntil!==item.Дата)item.seriesId=series
+      if(item.exception===undefined)item.exception=false
+      if(!item.lastDay||item.lastDay>start)data.lab.push({...item,Дата:tomorrow,seriesId:series,slotId:series,exception:false})
     }else{
       for(const x of availableLabRows("dailyRoutine").filter(related))x.lastDay=previous
     }
@@ -4770,7 +4820,7 @@ function editSchedule(item=null,medicine=false){
       const dates=el("div",undefined,f)
       const hint=item?el("small","Чтобы изменить дни и даты, выберите «С этого дня и далее».",f):null
       if(item){
-        el("p","Новый график заменит повторы и исключения с выбранной границы. До новой даты начала будет перерыв.",dates)
+        el("p","До новой даты начала будет перерыв.",dates)
       }
       beginDate=field(dates,"Дата начала","date",start,true)
       repeat=field(dates,"Повторять","checkbox")
@@ -4781,7 +4831,7 @@ function editSchedule(item=null,medicine=false){
       group.style.cssText="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0"
       for(const [i,label] of ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].entries()){
         const box=field(group,label,"checkbox")
-        box.checked=(item?.weekdays||"1234560").includes(String((i+1)%7))
+        box.checked=(item?.seriesMask||item?.weekdays||"1234560").includes(String((i+1)%7))
         box.parentElement.style.cssText="display:flex;flex-direction:column;align-items:center;flex:1;min-width:30px"
         weekdays.push([String((i+1)%7),box])
       }
@@ -4794,7 +4844,7 @@ function editSchedule(item=null,medicine=false){
         beginDate.min=item?cutoff():today()
         options.hidden=endDate.disabled=only()||!repeat.checked
       }
-      if(scope)scope.onchange=refreshDates
+      if(scope)scope.onchange=()=>{choice.hidden=only();refreshDates()}
       repeat.onchange=refreshDates
       refreshDates()
     }
@@ -4811,7 +4861,7 @@ function editSchedule(item=null,medicine=false){
     const t=time.value
     if(medicine){
       if(data.meds.some(m=>m!==item&&scheduled(m,start)&&m.name===item.name&&doseTime(m,start)===t))return alert("Такой приём уже есть.")
-      return commit(()=>changeDoseTime(item,start,t,only(),tomorrow))
+      return commit(()=>changeDoseTime(item,start,t,only(),tomorrow,keep.checked))
     }
     if(!title.value.trim())return title.focus()
     const single=only()||!repeat.checked
@@ -4822,7 +4872,6 @@ function editSchedule(item=null,medicine=false){
     const period={Дата:first,weekdays:mask,seriesUntil:until}
     if(single||until)period.lastDay=single?first:until
     if(!routineOverlap(period,period))return alert("В выбранном периоде нет отмеченных дней недели.")
-    if(availableLabRows("dailyRoutine").some(x=>x!==item&&!(item&&related(x))&&x.time===t&&routineOverlap(period,x)))return alert("В один из выбранных дней на это время уже есть событие.")
     const metrics=checks.filter(([,box])=>box.checked).map(([name])=>name).join(",")
     const minutes=Number(t.slice(0,2))*60+Number(t.slice(3))
     const clock=n=>String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0")
@@ -4832,22 +4881,32 @@ function editSchedule(item=null,medicine=false){
       from:metrics?(sameTime?item.from:clock(Math.max(0,minutes-30))):"",
       until:metrics?(sameTime?item.until:clock(Math.min(1440,minutes+30))):""}
     if(item&&(!item.lastDay||item.seriesId||item.Дата!==item.lastDay))next.seriesId=series
+    next.exception=!!only()
+    next.seriesMask=only()?(item.seriesMask||mask):mask
+    next.omissions=item&&keep.checked?omissions().filter(d=>d>=first&&(!until||d<=until)).join(","):""
+    const parts=item&&!single&&keep.checked?preserveRoutine(next,siblings()):[next]
+    if(!parts.some(p=>routineOverlap(p,p)))return alert("После отмен в этом периоде нет событий. Измените даты или снимите сохранение исключений.")
+    if(availableLabRows("dailyRoutine").some(x=>x!==item&&!(item&&related(x))&&parts.some(p=>p.time===x.time&&routineOverlap(p,x))))return alert("В один из выбранных дней на это время уже есть событие.")
     commit(()=>{
       if(item)splitRoutine()
+      if(item&&!only())for(const x of siblings())x.omissions=""
       if(!only()){
-        const d=new Date(first)
-        while(!mask.includes(String(d.getUTCDay())))d.setUTCDate(d.getUTCDate()+1)
+        const active=parts.find(p=>routineOverlap(p,p))
+        const d=new Date(active.Дата)
+        while(!active.weekdays.includes(String(d.getUTCDay())))d.setUTCDate(d.getUTCDate()+1)
         day=d.toISOString().slice(0,10)
       }
-      if(item?.Дата===start){delete item.lastDay;Object.assign(item,next)}
-      else{
-        data.lab.push(next)
-      }
+      if(item?.Дата===start){delete item.lastDay;Object.assign(item,parts.shift())}
+      data.lab.push(...parts)
     })
   }
   if(item)btn("Убрать из расписания",()=>{
     if(confirm("Убрать событие и напоминания "+(only()?"только на "+shortDate(start):"с "+shortDate(cutoff())+" и далее")+"? История сохранится.")){
-      commit(()=>{if(medicine)changeDoseTime(item,start,"",only(),tomorrow);else splitRoutine()})
+      commit(()=>{
+        if(medicine)return changeDoseTime(item,start,"",only(),tomorrow)
+        if(only())item.omissions=[...omissions(),start].join(",")
+        splitRoutine()
+      })
     }
   })
   btn("Отмена",render)
