@@ -1,9 +1,10 @@
-const CACHE = "iga-shell-v2-rc7-push46";
+const CACHE = "iga-shell-v2-rc7-monitor47";
 self.addEventListener("push",event=>{
  let d={}
  try{d=event.data.json()}catch{}
  const body=d.kind==="test"?"Проверка пройдена. Уведомления работают.":[d.kind==="med"?"Проверьте расписание и отметки приёма.":"",d.exam?"Скоро обследование. Откройте план.":""].filter(Boolean).join(" ")
  const messages=new Map([
+  ["monitor","Пора внести недостающие измерения за сегодня."],
   ["stock","Запаса осталось примерно на неделю или меньше. Проверьте аптечку."],
   ["done","Документ обработан. В дневник добавлены результаты."],
   ["partial","Часть данных добавлена. Сверьте документ в помощнике."],

@@ -1820,6 +1820,7 @@ function overview() {
   if (!doctor && !local && !expired && auth)
     btn("＋ Добавить документ · AI-помощник", () => go("inbox")).className =
       "inbox-open";
+  monitorCard(date);
   examReminders(date);
   wellnessCharts(date);
   cards([
@@ -4117,6 +4118,12 @@ function pushPanel(){
  if(!state.key)throw Error()
  }catch{msg.textContent="Сервис недоступен. Проверьте интернет и откройте настройки заново.";return}
  const fields={}
+ const monitorLabel=el("label",undefined,panel)
+ fields.monitor=el("input",undefined,monitorLabel)
+ fields.monitor.type="checkbox"
+ fields.monitor.checked=state.options?state.options.monitor===true:true
+ monitorLabel.append(" Ежедневный контроль самочувствия")
+ const monitorTime=field(panel,"Время контроля · Алматы","time",state.options?.monitorTime||"09:00",true)
  for(const [id,label] of Object.entries({med:"Лекарства по расписанию",repeat:"Повтор через 15 и 30 минут без отметки",exam:"Обследования за 3 дня и за день в 09:00",stock:"Запас лекарств за 7 дней до окончания",docs:"Результаты обработки документов с iPhone"})){
  const l=el("label",undefined,panel),input=fields[id]=el("input",undefined,l)
  input.type="checkbox";input.checked=state.options?state.options[id]===true:id!=="repeat";input.style.width="auto";l.append(" "+label)
@@ -4139,7 +4146,13 @@ function pushPanel(){
  }
  const opts=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.checked]))
  opts.repeat=opts.repeat&&opts.med
+ opts.monitorTime=monitorTime.value||"09:00"
  state=await rpc(op,opts)
+ if(op==="save"||op==="off"){
+ const key="iga-monitor-"+owner
+ if(state.options?.monitor)localStorage.setItem(key,state.options.monitorTime)
+ else localStorage.removeItem(key)
+ }
  if(op==="off"){await sub.unsubscribe();sub=null}
  draw()
  if(op==="test")msg.textContent="Запрос отправлен. Проверьте уведомления на этом устройстве."
@@ -4587,6 +4600,7 @@ function med() {
   btn("История приёма", () => go("history"), tools);
   if (data.meds.length) btn("План лечения", () => go("therapy"), tools);
   let date = field(main, "Дата", "date", day, true);
+  monitorCard(day);
   date.oninput = date.onchange = () => {
     if (!date.isConnected) return;
     day = date.value || today();
@@ -4918,10 +4932,25 @@ function recordForm(key, fields, editing) {
     focusScreen();
   });
 }
-function health() {
-  records("health", [
-    ["Дата", "date", today(), true],
-    ["Время", "time", ""],
+function monitorCard(date) {
+  if(doctor)return
+  const entries=data.health.filter(x=>x["Дата"]===date)
+  const present=(r,key)=>String(r[key]??"").trim()!==""
+  const measures=[["АД","АД верхнее","АД нижнее"],["Пульс","Пульс"],["Вес","Вес кг"],["Температура","Температура °C"],["Сатурация","SpO2 %"]]
+  const missing=measures.filter(([, ...keys])=>!entries.some(r=>keys.every(key=>present(r,key))))
+  const card=el("article")
+  const time=localStorage.getItem("iga-monitor-"+db.owner)
+  el("strong",(time?time+" · ":"")+"Ежедневный контроль · "+(5-missing.length)+"/5",card)
+  el("p",missing.length?"Осталось измерить · "+missing.map(x=>x[0]).join(", "):"✓ Все показатели внесены",card)
+  if(date<=today())btn("Внести измерения",()=>{
+    tab="health";page=0
+    recordForm("health",healthFields(date))
+  },card)
+}
+function healthFields(date) {
+  return [
+    ["Дата", "date", date, true],
+    ["Время", "time", date===today()?new Intl.DateTimeFormat("ru-RU",{timeZone:"Asia/Almaty",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(new Date()):""],
     ["АД верхнее", "number", ""],
     ["АД нижнее", "number", ""],
     ["Пульс", "number", ""],
@@ -4934,7 +4963,10 @@ function health() {
     ["Температура °C", "number", ""],
     ["SpO2 %", "number", ""],
     ["Самочувствие / моча / высыпания", "textarea", ""],
-  ]);
+  ];
+}
+function health() {
+  records("health",healthFields(today()));
   note(
     "При тяжёлой одышке, обмороке, чёрном стуле или сильной боли в животе — 103/112. При температуре ≥38 °C на иммуносупрессии срочно свяжитесь с врачом. Приложение не оценивает состояние автоматически.",
   );
