@@ -1,9 +1,17 @@
-const CACHE = "iga-shell-v2-rc7-push45";
+const CACHE = "iga-shell-v2-rc7-push46";
 self.addEventListener("push",event=>{
  let d={}
  try{d=event.data.json()}catch{}
  const body=d.kind==="test"?"Проверка пройдена. Уведомления работают.":[d.kind==="med"?"Проверьте расписание и отметки приёма.":"",d.exam?"Скоро обследование. Откройте план.":""].filter(Boolean).join(" ")
- event.waitUntil(self.registration.showNotification("IgA",{body:body||"Откройте дневник",icon:new URL("icon192.png",self.registration.scope).href}))
+ const messages=new Map([
+  ["stock","Запаса осталось примерно на неделю или меньше. Проверьте аптечку."],
+  ["done","Документ обработан. В дневник добавлены результаты."],
+  ["partial","Часть данных добавлена. Сверьте документ в помощнике."],
+  ["duplicate","Документ уже есть. Повторная запись не создана."],
+  ["linked","PDF привязан к существующей записи."],
+  ["review","Документ требует проверки. Откройте помощника."]
+ ])
+ event.waitUntil(self.registration.showNotification("IgA",{body:messages.get(d.kind)||body||"Откройте дневник",icon:new URL("icon192.png",self.registration.scope).href}))
 })
 self.addEventListener("notificationclick",event=>{
  event.notification.close()

@@ -4117,9 +4117,9 @@ function pushPanel(){
  if(!state.key)throw Error()
  }catch{msg.textContent="Сервис недоступен. Проверьте интернет и откройте настройки заново.";return}
  const fields={}
- for(const [id,label] of Object.entries({med:"Лекарства по расписанию",repeat:"Повтор через 15 и 30 минут без отметки",exam:"Обследования за 3 дня и за день в 09:00"})){
+ for(const [id,label] of Object.entries({med:"Лекарства по расписанию",repeat:"Повтор через 15 и 30 минут без отметки",exam:"Обследования за 3 дня и за день в 09:00",stock:"Запас лекарств за 7 дней до окончания",docs:"Результаты обработки документов с iPhone"})){
  const l=el("label",undefined,panel),input=fields[id]=el("input",undefined,l)
- input.type="checkbox";input.checked=state.options?.[id]??(id!=="repeat");input.style.width="auto";l.append(" "+label)
+ input.type="checkbox";input.checked=state.options?state.options[id]===true:id!=="repeat";input.style.width="auto";l.append(" "+label)
  }
  el("p","По времени Алматы и последним данным в облаке. Уведомления могут задержаться. Названия препаратов скрыты.",panel)
  const save=btn("",()=>run("save"),panel),test=btn("Проверить",()=>run("test"),panel),off=btn("Отключить",()=>run("off"),panel)
@@ -6049,11 +6049,13 @@ function drawLabTrends(canvas, records, refs) {
   return positions;
 }
 function stock() {
+  el("p","Для ручного учёта укажите дату, остаток на эту дату и расход в сутки. Срок рассчитывается приблизительно. При изменении остатка обновите и дату.");
   plans().forEach((p) => planCard(p, "stock"));
   records("stock", [
     ["Дата", "date", today(), true],
     ["Препарат и форма", "text", "", true],
     ["Остаток (шт.)", "number", "", true],
+    ["Расход в сутки (шт.)", "number", ""],
     ["Порог покупки (шт.)", "number", ""],
     ["Комментарий", "text", ""],
   ]);
