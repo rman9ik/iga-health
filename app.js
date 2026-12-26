@@ -66,9 +66,74 @@ const configured = /^sb_publishable_[a-zA-Z0-9_-]{15,}$/.test(publishable);
 const doctorMode = new URLSearchParams(location.search).get("doctor");
 const doctor = ["1", "live", "guest"].includes(doctorMode);
 let pendingReminder=new URLSearchParams(location.search).get("reminder")
+if(!doctor&&location.hash.startsWith("#notice=")){
+  pendingReminder=new URLSearchParams(location.hash.slice(1)).get("notice")
+  history.replaceState(null,"",location.pathname)
+}
+let cardTarget=""
+function markDestination(card,record){
+  if(cardTarget&&keys.get(record)===cardTarget)card.dataset.destination="yes"
+}
+async function documentResult(route){
+  const [kind,digest,ext,count]=route.split("@")
+  const owner=db
+  const dialog=labDialog("Результат обработки")
+  dirty=true
+  dialog.addEventListener("close",()=>{if(db===owner)dirty=false},{once:true})
+  el("p",({done:"Обработано",partial:"Добавлена часть данных. Сверьте остальные строки.",duplicate:"Дубликат",linked:"PDF привязан к записи",review:"Требуется проверка"})[kind]+" · Добавлено результатов: "+count,dialog)
+  btn("К заявке в помощнике",()=>{dialog.close();cardTarget=digest;go("inbox")},dialog)
+  const status=el("p","Загружаю оригинал…",dialog)
+  const active=()=>db===owner&&dialog.open&&dialog.isConnected&&!expired
+  try{
+    const mime=Object.keys(labMime).find(m=>labMime[m]===ext)
+    const bytes=await cloud(owner.owner,auth,active).downloadLab(digest,mime)
+    if(!active())return
+    const url=URL.createObjectURL(new Blob([bytes],{type:mime}))
+    labObjectUrls.add(url)
+    dialog.addEventListener("close",()=>{URL.revokeObjectURL(url);labObjectUrls.delete(url)},{once:true})
+    const link=el("a","Открыть оригинал · "+ext.toUpperCase(),dialog)
+    link.href=url;link.target="_blank";link.rel="noopener noreferrer"
+    status.remove()
+    if(ext!=="pdf"){el("img",undefined,dialog).src=url;return}
+    const pdf=await import("./vendor/pdf.js")
+    pdf.GlobalWorkerOptions.workerSrc=new URL("./vendor/pdf.worker.js",import.meta.url).href
+    const task=pdf.getDocument({data:new Uint8Array(bytes),isEvalSupported:false,useWasm:false,maxImageSize:20000000})
+    dialog.addEventListener("close",()=>task.destroy(),{once:true})
+    const doc=await task.promise
+    if(!active()){await task.destroy();return}
+    const first=await doc.getPage(1)
+    const view=first.getViewport({scale:1000/Math.max(first.getViewport({scale:1}).width,first.getViewport({scale:1}).height)})
+    const canvas=el("canvas",undefined,dialog)
+    canvas.width=view.width;canvas.height=view.height;canvas.style.width="100%"
+    if(doc.numPages>1)el("small","Страница 1 из "+doc.numPages+" · Все страницы доступны в оригинале",dialog)
+    await first.render({canvasContext:canvas.getContext("2d"),viewport:view}).promise
+  }catch{
+    if(active())status.isConnected?status.textContent="Не удалось загрузить оригинал. Проверьте подключение и заявку.":el("p","Для просмотра откройте оригинал.",dialog)
+  }
+}
 function openReminder(){
   if(!pendingReminder||doctor||local||expired||!db||!data||busy||dirty||document.querySelector("dialog[open]"))return
   const route=pendingReminder
+  if(/^(stock|exam)@[\w-]{1,128}$/.test(route)){
+    if(!rows.length&&!verified)return
+    pendingReminder=null
+    const [type,id]=route.split("@")
+    cardTarget=(type==="stock"?"stock:":"lab:")+id
+    go(type==="stock"?"stock":"lab")
+    const card=main.querySelector('[data-destination="yes"]')
+    cardTarget=""
+    if(!card){note("Запись не найдена. Проверьте синхронизацию.");return}
+    const panel=card.closest("details")
+    if(panel)panel.open=true
+    card.style.outline="2px solid #9076ed";card.tabIndex=-1;card.focus({preventScroll:true})
+    card.scrollIntoView({block:"center"})
+    return
+  }
+  if(/^(done|partial|duplicate|linked|review)@[a-f0-9]{64}@(pdf|jpg|png)@\d+$/.test(route)){
+    pendingReminder=null
+    void documentResult(route)
+    return
+  }
   if(!/^(med|monitor)@\d{4}-\d\d-\d\d@([01]\d|2[0-3]):[0-5]\d$/.test(route)){pendingReminder=null;return}
   const [kind,date,time]=route.split("@")
   if(!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date>today()){pendingReminder=null;return}
@@ -494,6 +559,7 @@ function cachedSession() {
   }
 }
 $("#logout").onclick = async () => {
+  navigator.serviceWorker?.controller?.postMessage("iga-read-all")
   const device = local;
   if (!device && db && "serviceWorker" in navigator) {
     const token = cachedSession()?.access_token;
@@ -824,6 +890,8 @@ function safeForAI(text) {
   );
 }
 function inboxPage() {
+  const requestedDigest=cardTarget
+  cardTarget=""
   if (doctor || local || expired || !auth || !db) return;
   const owner = db,
     root = el("section"),
@@ -1706,6 +1774,10 @@ function inboxPage() {
             : "Облачная заявка"
           : labels[item.status];
       el("strong", label + " · " + item.ref, card);
+      if(requestedDigest&&item.parts.some(p=>p.digest===requestedDigest)){
+        card.style.outline="2px solid #9076ed"
+        requestAnimationFrame(()=>card.scrollIntoView({block:"center"}))
+      }
       if (item.clinic && !item.autoFields) el("p", item.clinic, card);
       if (item.autoFields) {
         el(
@@ -4134,6 +4206,10 @@ function pushPanel(){
  panel.ontoggle=async()=>{
  if(!panel.open||initialized)return
  initialized=true
+ if(navigator.clearAppBadge)btn("Отметить все прочитанными",async()=>{
+   navigator.serviceWorker.controller?.postMessage("iga-read-all")
+   await navigator.clearAppBadge()
+ },panel)
  const msg=el("p","Проверяю подписку…",panel)
  if(!("PushManager" in window)||!("Notification" in window)||!("serviceWorker" in navigator)){
  msg.textContent="На iPhone откройте приложение с экрана «Домой» (iOS 16.4 и новее).";return}
@@ -4494,6 +4570,7 @@ function plans() {
 function planCard(p, section, parent = main) {
   const { m, pack, first, left, total, review, last, buy } = p;
   const a = el("article", undefined, parent);
+  if(section==="stock"&&pack)markDestination(a,pack)
   if (parent === main) el("strong", m.name, a);
   if (p.issue) {
     el("p", p.issue, a);
@@ -4872,8 +4949,13 @@ function records(key, fields) {
         ),
     )
     .sort((a, b) => b.x["Дата"].localeCompare(a.x["Дата"]) || b.i - a.i);
+  if(key==="stock"&&cardTarget){
+    const index=items.findIndex(({x})=>keys.get(x)===cardTarget)
+    if(index>=0)page=Math.floor(index/7)
+  }
   paged(items, ({ x, i }) => {
     const card = el("article");
+    if(key==="stock")markDestination(card,x)
     if (key === "lab") {
       el(
         "strong",
@@ -5329,6 +5411,7 @@ function renderLabPlan() {
     (a["Срок"] || "9999").localeCompare(b["Срок"] || "9999"),
   )) {
     const item = el("article", undefined, panel);
+    markDestination(item,p)
     el("strong", p["Анализы"], item);
     el(
       "p",

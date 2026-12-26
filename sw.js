@@ -1,11 +1,30 @@
-const CACHE = "iga-shell-v2-rc7-route49";
+const CACHE = "iga-shell-v2-rc7-badge50";
+const unreadCache="iga-unread-v1"
+let badgeTask=Promise.resolve()
+function badge(action,id){
+ return badgeTask=badgeTask.then(async()=>{
+   if(!self.navigator?.setAppBadge)return
+   const cache=await caches.open(unreadCache)
+   const key=new URL("unread/"+id,self.registration.scope).href
+   if(action==="add")await cache.put(key,new Response("1"))
+   if(action==="read"&&id)await cache.delete(key)
+   if(action==="clear")await caches.delete(unreadCache)
+   const n=action==="clear"?0:(await cache.keys()).length
+   if(n)await self.navigator.setAppBadge(n)
+   else await self.navigator.clearAppBadge()
+ }).catch(()=>{})
+}
+self.addEventListener("message",e=>{
+ if(e.data==="iga-read-all")e.waitUntil(badge("clear"))
+})
 self.addEventListener("push",event=>{
  let d={}
  try{d=event.data.json()}catch{}
- const route=/^(med|monitor)@\d{4}-\d\d-\d\d@\d\d:\d\d$/.test(d?.kind)?d.kind:""
+ const route=/^(?:(med|monitor)@\d{4}-\d\d-\d\d@\d\d:\d\d|(stock|exam)@[\w-]{1,128}|(done|partial|duplicate|linked|review)@[a-f0-9]{64}@(pdf|jpg|png)@\d+)$/.test(d?.kind)?d.kind:""
  if(route)d.kind=route.split("@")[0]
  const body=d.kind==="test"?"Проверка пройдена. Уведомления работают.":[d.kind==="med"?"Проверьте расписание и отметки приёма.":"",d.exam?"Скоро обследование. Откройте план.":""].filter(Boolean).join(" ")
  const messages=new Map([
+  ["exam","Скоро обследование. Откройте пункт плана."],
   ["monitor","Пора внести недостающие измерения за сегодня."],
   ["bedtime","Время сна."],
   ["winddown","Пора подготовиться ко сну."],
@@ -16,20 +35,23 @@ self.addEventListener("push",event=>{
   ["linked","PDF привязан к существующей записи."],
   ["review","Документ требует проверки. Откройте помощника."]
  ])
- event.waitUntil(self.registration.showNotification(route?"IgA · "+route.slice(-5):"IgA",{data:{route},body:messages.get(d.kind)||body||"Откройте дневник",icon:new URL("icon192.png",self.registration.scope).href}))
+ const id=self.crypto?.randomUUID?.()||String(Date.now())
+ const title=/^(med|monitor)@/.test(route)?"IgA · "+route.slice(-5):"IgA"
+ event.waitUntil(Promise.all([self.registration.showNotification(title,{data:{route,id},body:messages.get(d.kind)||body||"Откройте дневник",icon:new URL("icon192.png",self.registration.scope).href}),badge("add",id)]))
 })
 self.addEventListener("notificationclick",event=>{
  event.notification.close()
+ event.waitUntil(badge("read",event.notification.data?.id))
  event.waitUntil((async()=>{
  const url=self.registration.scope,route=event.notification.data?.route
  const windows=await self.clients.matchAll({type:"window"})
- const existing=windows.find(w=>w.url===url||w.url.startsWith(url+"?reminder="))
+ const existing=windows.find(w=>w.url===url||w.url.startsWith(url+"?reminder=")||w.url.startsWith(url+"#notice="))
  if(existing){
    await existing.focus()
    if(route)existing.postMessage({type:"iga-reminder",route})
    return
  }
- return self.clients.openWindow(route?url+"?reminder="+encodeURIComponent(route):url)
+ return self.clients.openWindow(route?url+(/^(med|monitor)@/.test(route)?"?reminder=":"#notice=")+encodeURIComponent(route):url)
  })())
 })
 const files = [
