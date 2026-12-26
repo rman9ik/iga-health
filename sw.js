@@ -1,4 +1,20 @@
-const CACHE = "iga-shell-cloud-0205e45b91762f97";
+const CACHE = "iga-shell-v2-rc7-push45";
+self.addEventListener("push",event=>{
+ let d={}
+ try{d=event.data.json()}catch{}
+ const body=d.kind==="test"?"Проверка пройдена. Уведомления работают.":[d.kind==="med"?"Проверьте расписание и отметки приёма.":"",d.exam?"Скоро обследование. Откройте план.":""].filter(Boolean).join(" ")
+ event.waitUntil(self.registration.showNotification("IgA",{body:body||"Откройте дневник",icon:new URL("icon192.png",self.registration.scope).href}))
+})
+self.addEventListener("notificationclick",event=>{
+ event.notification.close()
+ event.waitUntil((async()=>{
+ const url=self.registration.scope
+ const windows=await self.clients.matchAll({type:"window"})
+ const existing=windows.find(w=>w.url===url)
+ if(existing)return existing.focus()
+ return self.clients.openWindow(url)
+ })())
+})
 const files = [
   "./",
   "./index.html",
@@ -41,3 +57,4 @@ self.addEventListener("fetch", (e) => {
       .then((r) => r || fetch(e.request)),
   );
 });
+

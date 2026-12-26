@@ -459,6 +459,22 @@ function cachedSession() {
 }
 $("#logout").onclick = async () => {
   const device = local;
+  if (!device && db && "serviceWorker" in navigator) {
+    const token = cachedSession()?.access_token;
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = await reg?.pushManager?.getSubscription();
+      if (sub) {
+        if (token && navigator.onLine)
+          await fetch(project + "/rest/v1/rpc/iga_push", {
+            method: "POST", redirect: "error", signal: AbortSignal.timeout(3000),
+            headers: {apikey: publishable, Authorization: "Bearer " + token, "Content-Type": "application/json"},
+            body: JSON.stringify({op:"off",sub:sub.toJSON()})
+          }).catch(()=>{});
+        await sub.unsubscribe();
+      }
+    } catch { /* Logout remains available offline. */ }
+  }
   if (!device) localStorage.removeItem(remembered);
   lock();
   if (!device && auth) {
@@ -4075,7 +4091,66 @@ function guestLogin(token, message, clear) {
     }
   };
 }
+function pushPanel(){
+ const panel=el("details"),title=el("summary","Уведомления",panel)
+ let initialized=false
+ panel.ontoggle=async()=>{
+ if(!panel.open||initialized)return
+ initialized=true
+ const msg=el("p","Проверяю подписку…",panel)
+ if(!("PushManager" in window)||!("Notification" in window)||!("serviceWorker" in navigator)){
+ msg.textContent="На iPhone откройте приложение с экрана «Домой» (iOS 16.4 и новее).";return}
+ let reg,sub,state
+ const owner=db.owner
+ async function rpc(op,opts={}){
+ const session=(await auth.getSession()).data.session
+ if(!session||session.user.id!==owner||db?.owner!==owner)throw Error()
+ const res=await fetch(project+"/rest/v1/rpc/iga_push",{method:"POST",headers:{apikey:publishable,Authorization:"Bearer "+session.access_token,"Content-Type":"application/json"},body:JSON.stringify({op,sub:sub?.toJSON()||{},opts}),signal:AbortSignal.timeout(12000)})
+ if(!res.ok)throw Error()
+ return res.json()
+ }
+ try{
+ reg=await navigator.serviceWorker.getRegistration()
+ if(!reg?.active)throw Error()
+ sub=await reg.pushManager.getSubscription()
+ state=await rpc("status")
+ if(!state.key)throw Error()
+ }catch{msg.textContent="Сервис недоступен. Проверьте интернет и откройте настройки заново.";return}
+ const fields={}
+ for(const [id,label] of Object.entries({med:"Лекарства по расписанию",repeat:"Повтор через 15 и 30 минут без отметки",exam:"Обследования за 3 дня и за день в 09:00"})){
+ const l=el("label",undefined,panel),input=fields[id]=el("input",undefined,l)
+ input.type="checkbox";input.checked=state.options?.[id]??(id!=="repeat");input.style.width="auto";l.append(" "+label)
+ }
+ el("p","По времени Алматы и последним данным в облаке. Уведомления могут задержаться. Названия препаратов скрыты.",panel)
+ const save=btn("",()=>run("save"),panel),test=btn("Проверить",()=>run("test"),panel),off=btn("Отключить",()=>run("off"),panel)
+ function draw(){
+ const on=!!state.options
+ save.textContent=on?"Сохранить":"Включить уведомления"
+ test.hidden=!on;off.hidden=!sub
+ msg.textContent=on?"Включены на этом устройстве":"Выключены на этом устройстве"
+ }
+ draw()
+ async function run(op){
+ save.disabled=test.disabled=off.disabled=true
+ try{
+ if(op==="save"){
+ if(await Notification.requestPermission()!=="granted")throw Error()
+ sub??=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:state.key})
+ }
+ const opts=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.checked]))
+ opts.repeat=opts.repeat&&opts.med
+ state=await rpc(op,opts)
+ if(op==="off"){await sub.unsubscribe();sub=null}
+ draw()
+ if(op==="test")msg.textContent="Запрос отправлен. Проверьте уведомления на этом устройстве."
+ }catch{msg.textContent=Notification.permission==="denied"?"Разрешите уведомления IgA в настройках устройства.":"Не удалось выполнить действие. Повторите через 30 секунд."}
+ finally{save.disabled=test.disabled=off.disabled=false}
+ }
+ }
+}
+
 function settings() {
+  if(!doctor&&!local&&!expired&&auth)pushPanel()
   cards([
     ...(!local && !expired && auth
       ? [["inbox", "Обработка документов и расходы API"]]
