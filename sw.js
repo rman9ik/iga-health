@@ -1,4 +1,4 @@
-const CACHE = "iga-shell-v2-rc7-badge50";
+const CACHE = "iga-shell-v2-rc7-schedule51";
 const unreadCache="iga-unread-v1"
 let badgeTask=Promise.resolve()
 function badge(action,id){
@@ -20,14 +20,14 @@ self.addEventListener("message",e=>{
 self.addEventListener("push",event=>{
  let d={}
  try{d=event.data.json()}catch{}
- const route=/^(?:(med|monitor)@\d{4}-\d\d-\d\d@\d\d:\d\d|(stock|exam)@[\w-]{1,128}|(done|partial|duplicate|linked|review)@[a-f0-9]{64}@(pdf|jpg|png)@\d+)$/.test(d?.kind)?d.kind:""
+ const route=/^(?:(med|monitor|routine)@\d{4}-\d\d-\d\d@\d\d:\d\d|(stock|exam)@[\w-]{1,128}|(done|partial|duplicate|linked|review)@[a-f0-9]{64}@(pdf|jpg|png)@\d+)$/.test(d?.kind)?d.kind:""
  if(route)d.kind=route.split("@")[0]
  const body=d.kind==="test"?"Проверка пройдена. Уведомления работают.":[d.kind==="med"?"Проверьте расписание и отметки приёма.":"",d.exam?"Скоро обследование. Откройте план.":""].filter(Boolean).join(" ")
  const messages=new Map([
   ["exam","Скоро обследование. Откройте пункт плана."],
   ["monitor","Пора внести недостающие измерения за сегодня."],
   ["bedtime","Время сна."],
-  ["winddown","Пора подготовиться ко сну."],
+  ["routine","Событие по расписанию. Откройте дневник."],["winddown","Пора подготовиться ко сну."],
   ["stock","Запаса осталось примерно на неделю или меньше. Проверьте аптечку."],
   ["done","Документ обработан. В дневник добавлены результаты."],
   ["partial","Часть данных добавлена. Сверьте документ в помощнике."],
@@ -36,7 +36,7 @@ self.addEventListener("push",event=>{
   ["review","Документ требует проверки. Откройте помощника."]
  ])
  const id=self.crypto?.randomUUID?.()||String(Date.now())
- const title=/^(med|monitor)@/.test(route)?"IgA · "+route.slice(-5):"IgA"
+ const title=/^(med|monitor|routine)@/.test(route)?"IgA · "+route.slice(-5):"IgA"
  event.waitUntil(Promise.all([self.registration.showNotification(title,{data:{route,id},body:messages.get(d.kind)||body||"Откройте дневник",icon:new URL("icon192.png",self.registration.scope).href}),badge("add",id)]))
 })
 self.addEventListener("notificationclick",event=>{
@@ -51,7 +51,7 @@ self.addEventListener("notificationclick",event=>{
    if(route)existing.postMessage({type:"iga-reminder",route})
    return
  }
- return self.clients.openWindow(route?url+(/^(med|monitor)@/.test(route)?"?reminder=":"#notice=")+encodeURIComponent(route):url)
+ return self.clients.openWindow(route?url+(/^(med|monitor|routine)@/.test(route)?"?reminder=":"#notice=")+encodeURIComponent(route):url)
  })())
 })
 const files = [

@@ -134,7 +134,7 @@ function openReminder(){
     void documentResult(route)
     return
   }
-  if(!/^(med|monitor)@\d{4}-\d\d-\d\d@([01]\d|2[0-3]):[0-5]\d$/.test(route)){pendingReminder=null;return}
+  if(!/^(med|monitor|routine)@\d{4}-\d\d-\d\d@([01]\d|2[0-3]):[0-5]\d$/.test(route)){pendingReminder=null;return}
   const [kind,date,time]=route.split("@")
   if(!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date>today()){pendingReminder=null;return}
   if(!rows.length&&!verified)return
@@ -4709,6 +4709,65 @@ function dailyMeds(date) {
       !disputed.has("logs:" + date + "|" + m.id),
   );
 }
+function editSchedule(item=null,medicine=false){
+  if(doctor||day<today())return
+  const start=day
+  dirty=true
+  main.replaceChildren()
+  el("h2",medicine?item.name:item?"Изменить событие":"Новое событие").className="screen-title"
+  focusScreen()
+  note(medicine?"Изменения действуют для всего назначения. История отметок сохранится.":"С "+start+". Без выбранных показателей это обычное напоминание.")
+  const f=el("form")
+  const title=medicine?null:field(f,"Название","text",item?.title||"",true)
+  const time=field(f,"Время","time",item?.time||"",true)
+  const checks=[]
+  let repeat
+  if(!medicine){
+    repeat=field(f,"Повторять ежедневно","checkbox")
+    repeat.checked=!item?.lastDay
+    el("strong","Показатели для мониторинга",f)
+    for(const name of ["АД","Пульс","Вес","Температура","Сатурация","Самочувствие"]){
+      const box=field(f,name,"checkbox")
+      box.checked=(item?.metrics||"").split(",").includes(name)
+      checks.push([name,box])
+    }
+  }
+  const previous=new Date(Date.parse(start)-86400000).toISOString().slice(0,10)
+  el("button","Сохранить",f).type="submit"
+  f.onsubmit=e=>{
+    e.preventDefault()
+    const t=time.value
+    if(medicine){
+      if(data.meds.some(m=>m!==item&&m.enabled&&m.name===item.name&&m.time===t))return alert("Такой приём уже есть.")
+      return commit(()=>{item.time=t})
+    }
+    if(!title.value.trim())return title.focus()
+    const end=repeat.checked?"9999-12-31":start
+    if(availableLabRows("dailyRoutine").some(x=>x!==item&&x.time===t&&x.Дата<=end&&(!x.lastDay||x.lastDay>=start&&x.lastDay>=x.Дата)))return alert("В это время уже есть событие. Выберите другое время.")
+    const metrics=checks.filter(([,box])=>box.checked).map(([name])=>name).join(",")
+    const minutes=Number(t.slice(0,2))*60+Number(t.slice(3))
+    const clock=n=>String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0")
+    const sameTime=item?.time===t&&item.metrics
+    const next={dailyRoutine:true,Дата:start,time:t,title:title.value.trim(),metrics,
+      event:metrics?"monitor":"routine",slotId:item?.slotId||item?.time||id(),
+      from:metrics?(sameTime?item.from:clock(Math.max(0,minutes-30))):"",
+      until:metrics?(sameTime?item.until:clock(Math.min(1440,minutes+30))):""}
+    if(!repeat.checked)next.lastDay=start
+    commit(()=>{
+      if(item?.Дата===start){delete item.lastDay;Object.assign(item,next)}
+      else{
+        if(item)item.lastDay=previous
+        data.lab.push(next)
+      }
+    })
+  }
+  if(item)btn("Убрать из расписания",()=>{
+    if(confirm(medicine?"Отключить все приёмы этого назначения и напоминания? Отметки сохранятся.":"Удалить событие с "+start+" и все последующие повторы? Измерения сохранятся.")){
+      commit(()=>{if(medicine)item.enabled=false;else item.lastDay=previous})
+    }
+  })
+  btn("Отмена",render)
+}
 function med() {
   const nowDay = today();
   if (day === calendarDay) day = nowDay;
@@ -4718,6 +4777,10 @@ function med() {
   btn("История приёма", () => go("history"), tools);
   if (data.meds.length) btn("План лечения", () => go("therapy"), tools);
   let date = field(main, "Дата", "date", day, true);
+  if(!doctor&&day>=today()){
+    btn("＋ Событие",()=>editSchedule(),tools)
+    btn("＋ Приём",()=>editMed({id:id(),name:"",dose:"",time:"",days:[0,1,2,3,4,5,6],startDate:day,enabled:false,source:""}),tools)
+  }
   const routine=dailyRoutine(day)
   if(!routine.length)monitorCard(day);
   date.oninput = date.onchange = () => {
@@ -4763,6 +4826,7 @@ function med() {
       ["Принял", "Пропустил", "Снять отметку"].forEach((s) =>
         btn(s, () => recordDose(m, day, s), r),
       );
+      if(!doctor&&day>=today())btn("Изменить время или убрать",()=>editSchedule(m,true),a)
     });
   if (!active.length) note("На выбранную дату нет запланированных приёмов.");
 }
@@ -5062,10 +5126,10 @@ function recordForm(key, fields, editing, routineSlot, heading) {
   });
 }
 function dailyRoutine(date){
-  return availableLabRows("dailyRoutine").filter(x=>x.Дата<=date&&typeof x.time==="string").sort((a,b)=>a.time.localeCompare(b.time))
+  return availableLabRows("dailyRoutine").filter(x=>x.Дата<=date&&(!x.lastDay||date<=x.lastDay)&&typeof x.time==="string").sort((a,b)=>a.time.localeCompare(b.time))
 }
 function routineMissing(item,date){
-  const entries=data.health.filter(x=>x.Дата===date&&(x.routineSlot?x.routineSlot===item.time:x.Время>=item.from&&x.Время<item.until))
+  const entries=data.health.filter(x=>x.Дата===date&&(x.routineSlot?x.routineSlot===(item.slotId||item.time):x.Время>=item.from&&x.Время<item.until))
   const fields={"АД":["АД верхнее","АД нижнее"],"Пульс":["Пульс"],"Вес":["Вес кг"],"Температура":["Температура °C"],"Сатурация":["SpO2 %"],"Самочувствие":["Самочувствие / моча / высыпания"]}
   return (item.metrics||"").split(",").filter(Boolean).filter(m=>!entries.some(x=>fields[m]?.every(k=>String(x[k]??"").trim())))
 }
@@ -5075,12 +5139,13 @@ function openMeasurements(date,item,time=item?.time){
   const list=item?routineMissing(item,date):["АД","Пульс","Вес","Температура","Сатурация"]
   const fields=healthFields(date).filter(([key])=>["Дата","Время",...list.flatMap(x=>names[x])].includes(key))
   if(date!==today())fields[1][2]=time
-  recordForm("health",fields,null,item?.time,time+" · "+(item?.title||"Ежедневный контроль"))
+  recordForm("health",fields,null,item?.slotId||item?.time,time+" · "+(item?.title||"Ежедневный контроль"))
 }
 function routineRow(item,date){
   const card=el("article")
-  card.dataset.slot="monitor"+item.time
+  card.dataset.slot=(item.metrics?"monitor":"routine")+item.time
   el("strong",item.time+" · "+item.title,card)
+  if(!doctor&&date>=today())btn("Изменить или убрать",()=>editSchedule(item),card)
   if(!item.metrics)return
   const missing=routineMissing(item,date)
   el("p",missing.length?missing.join(", "):"✓ Измерения внесены",card)
@@ -5093,6 +5158,7 @@ function monitorCard(date) {
   const routine=dailyRoutine(date)
   if(routine.length){
     const checks=routine.filter(x=>x.metrics)
+    if(!checks.length)return
     const left=checks.filter(x=>routineMissing(x,date).length)
     const card=el("article")
     el("strong","Мониторинг · "+(checks.length-left.length)+"/"+checks.length,card)
@@ -5100,6 +5166,7 @@ function monitorCard(date) {
     btn("Открыть контроль",()=>{day=date;go("med")},card)
     return
   }
+  if(availableLabRows("dailyRoutine").some(x=>x.Дата<=date))return
   const entries=data.health.filter(x=>x["Дата"]===date)
   const present=(r,key)=>String(r[key]??"").trim()!==""
   const measures=[["АД","АД верхнее","АД нижнее"],["Пульс","Пульс"],["Вес","Вес кг"],["Температура","Температура °C"],["Сатурация","SpO2 %"]]
