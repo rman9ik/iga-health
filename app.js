@@ -6982,16 +6982,19 @@ function guideComparison(r, guide) {
   if (!guide || !guide.slice(0,2).some(Number.isFinite)) return null;
   const [lo,hi,caption] = guide;
   const a = Number(r.Значение), b = Number(r["Верхняя граница"] || r.Значение);
-  const neutral = {label:"🔵 Только ориентир", color:"--accent", kind:"neutral"};
+  const neutral = {label:"🔵 Только ориентир", color:"--accent", kind:"neutral",percent:null};
   if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return neutral;
   // Historical guides store the comparison rule in the source caption.
   if (lo === null && /среднее/i.test(caption))
     return {...neutral,label:"🔵 " + (b < hi ? "Ниже среднего" : a > hi ? "Выше среднего" : "На уровне среднего")};
   const strict = /менее\s+\d/i.test(caption);
   if (lo === null && !strict) return neutral;
-  const low = lo !== null && a < lo, high = hi !== null && (strict ? b >= hi : b > hi);
-  if (low || high) return {label:low && high ? "🔴 Вне диапазона" : low ? "🔴 Ниже ориентира" : "🔴 Выше ориентира",color:"--guide-out",kind:"out"};
-  return {label:"🟢 В пределах",color:"--lab-normal",kind:"inside"};
+  const deviation = labDeviation(r,[lo,hi,strict]);
+  if (deviation) return {
+    ...deviation,kind:"out",color:"--guide-out",
+    label:deviation.label.replace("🔵","🔴").replace("нормы","ориентира")
+  };
+  return {label:"🟢 В пределах · 0 %",color:"--lab-normal",kind:"inside",percent:0};
 }
 function renderLabTrends() {
   const panel = el("section");
@@ -7118,7 +7121,7 @@ function renderLabTrends() {
   order.add(new Option("Сначала наибольшие","desc"));
   order.add(new Option("Сначала наименьшие","asc"));
   order.add(new Option("По группам","groups"));
-  el("small","Процент от нарушенной границы нормы. Для диапазона берём крайнее значение. При нулевой или текстовой норме и выходе за обе границы процент недоступен.",sortBox);
+  const sortHint = el("small","",sortBox);
   order.onchange = () => { labMetric = ""; refresh(); };
   let mode = "Все";
   const tabs = ["Все", "В норме", "Отклонения", "Со справочной нормой", "Без нормы"].map((name) => {
@@ -7163,7 +7166,10 @@ function renderLabTrends() {
     select.replaceChildren();
     const groups = new Map();
     const ranked = [];
-    sortBox.hidden = mode !== "Отклонения";
+    sortBox.hidden = mode !== "Отклонения" && mode !== "Со справочной нормой";
+    sortHint.textContent = mode === "Со справочной нормой"
+      ? "Процент от пересечённой справочной границы. В пределах диапазона — 0 %. Сравнение со средним показываем отдельно, без процента."
+      : "Процент от нарушенной границы нормы. Для диапазона берём крайнее значение. При нулевой или текстовой норме и выходе за обе границы процент недоступен.";
     for (const [key, entries] of visibleSeries) {
       const r = entries.at(-1),
         group = r["Группа"] || "Другие показатели";
