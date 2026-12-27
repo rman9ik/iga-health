@@ -6090,7 +6090,7 @@ function examActions(parent, row, generated = false) {
     dirty = true;
     const dialog = labDialog(
       done
-        ? row.appointmentRef
+        ? examType(row)==="Консультации"
           ? "Отметить посещение"
           : "Отметить сдачу"
         : "Перенести обследование",
@@ -6108,7 +6108,7 @@ function examActions(parent, row, generated = false) {
     const date = field(
       form,
       done
-        ? row.appointmentRef
+        ? examType(row)==="Консультации"
           ? "Дата посещения"
           : "Дата сдачи"
         : "Новая дата",
@@ -6119,7 +6119,7 @@ function examActions(parent, row, generated = false) {
     if (done) date.max = today();
     else date.min = today();
     const rule = repeatRule(row);
-    if (done) el("p", "Повторять от фактической даты сдачи", form);
+    if (done) el("p", "Повторять от фактической даты", form);
     const select = el("select", undefined, form);
     select.setAttribute("aria-label", "Повторять");
     for (const [unit, label] of [
@@ -6159,7 +6159,7 @@ function examActions(parent, row, generated = false) {
     update();
     const save = el(
       "button",
-      done ? "Подтвердить сдачу" : "Сохранить перенос",
+      done ? (examType(row)==="Консультации"?"Подтвердить посещение":"Подтвердить сдачу") : "Сохранить перенос",
       form,
     );
     save.className = "primary";
@@ -6176,6 +6176,7 @@ function examActions(parent, row, generated = false) {
         if (generated) data.lab.push(row);
         if (done) {
           row["Последняя сдача"] = date.value;
+          row.planChecked="";
           row.examDates = [row.examDates, date.value]
             .filter(Boolean)
             .join("\n");
@@ -6188,7 +6189,7 @@ function examActions(parent, row, generated = false) {
       });
     };
   }
-  btn(row.appointmentRef ? "Посетил" : "Сдано", () => open(true), actions);
+  btn(examType(row)==="Консультации" ? "Посетил" : "Сдано", () => open(true), actions);
   btn(row.Срок ? "Перенести" : "Назначить дату", () => open(false), actions);
 }
 function examRows() {
@@ -6292,6 +6293,94 @@ function examReminders(todayISO) {
     }
   }
 }
+const examTypes=["Анализы","Консультации","Исследования","Госпитализация"];
+function examType(p){
+  if(examTypes.includes(p.planType))return p.planType;
+  return p.appointmentRef||/приём|консультаци/i.test(p.Анализы)?"Консультации":"Анализы";
+}
+function examTests(p){
+  const list=p.planTests??(p.reviewFor?p.Анализы.split(" · ")[0].replace(" и ",","):p.Анализы);
+  return [...new Set(list.split(/[,;\n]/).map(x=>x.trim()).filter(Boolean))];
+}
+function examEvidence(p,points,docs){
+  const currentDay=today();
+  const tests=examTests(p),last=p["Последняя сдача"]||"";
+  const hits=new Map();
+  const names={"Креатинин":"Креатинин крови","Мочевина":"Мочевина крови","СРБ":"С-реактивный белок","СКФ":"Расчётная СКФ","РФ":"Ревматоидный фактор","ОАМ":"Общий анализ мочи","ОАК":"Общий анализ крови"};
+  for(const t of tests){
+    const terms=[t,names[t],...Object.keys(names).filter(k=>names[k]===t)].filter(Boolean).map(x=>x.toLowerCase());
+    const fits=x=>typeof x==="string"&&terms.includes(x.trim().toLowerCase());
+    const matches=[...points.filter(x=>fits(x.Показатель)&&
+      (t.toLowerCase()!=="суточная протеинурия"||/^(мг|г)\/(сутки|сут|24 ч)\.?$/i.test(x.Единица))),
+      ...docs.filter(x=>fits(x.Название))].filter(x=>x.Дата<=currentDay&&x.Дата>last&&x.Дата>=(p.planFrom||p.Дата));
+    matches.sort((a,b)=>b.Дата.localeCompare(a.Дата));
+    if(matches.length)hits.set(t,matches[0]);
+  }
+  return hits;
+}
+function examInfo(item,p,planned,docs,points){
+  if(p.planQuestion)el("p","Уточнить у врача · "+p.planQuestion,item).className="exam-question";
+  const sources=new Set((p.planSources||"").split("\n"));
+  for(const d of docs)if(sources.has(keys.get(d)))btn("Открыть · "+d.Название+" · "+shortDate(d.Дата),()=>showLabDocument(d),item);
+  const tests=examTests(p);
+  if(!tests.length||examType(p)==="Консультации"||examType(p)==="Госпитализация")return;
+  const hits=examEvidence(p,points,docs);
+  const history=examEvidence({...p,planFrom:"1900-01-01","Последняя сдача":""},points,docs);
+  const manual=new Map((p.planChecked||"").split("\n").filter(Boolean).map(row=>[row.slice(11),row.slice(0,10)]));
+  for(const t of tests)if(manual.has(t))hits.set(t,{Дата:manual.get(t),manual:true});
+  const box=el("details",undefined,item);
+  el("summary", "Результаты · "+hits.size+" из "+tests.length,box);
+  el("small","Совпадения по названию за текущий цикл. Сверьте даты и состав перед отметкой выполнения.",box);
+  for(const t of tests){
+    const hit=hits.get(t),prior=history.get(t);
+    el("p",(hit?"✓ ":"○ ")+t+(hit?" · "+shortDate(hit.Дата):prior?" · ранее "+shortDate(prior.Дата):" · нет совпадения"),box);
+    if(!doctor&&data.lab.includes(p)&&(!hit||hit.manual)){
+      btn(hit?"Снять отметку · "+t:"Отметить · "+t,()=>{
+        const dialog=labDialog(t);
+        const date=field(dialog,"Дата выполнения","date",hit?.Дата||today(),true);
+        date.max=today();date.min=p.planFrom||p.Дата;
+        if(p["Последняя сдача"]&&p["Последняя сдача"]>=date.min)date.min=nextExam(p["Последняя сдача"],"1d");
+        btn(hit?"Снять отметку":"Сохранить отметку",()=>{
+          if(!hit&&!date.reportValidity())return;
+          dialog.close();
+          commit(()=>{
+            if(hit)manual.delete(t);else manual.set(t,date.value);
+            p.planChecked=[...manual].map(([name,d])=>d+" "+name).join("\n");
+          });
+        },dialog);
+      },box);
+    }
+    const source=hit||prior;
+    if(source&&!source.manual){
+      const linked=source.labDocument?[source]:docs.filter(d=>keys.get(d)===source.sourceDocument||labDocumentLinks(d).includes(keys.get(source)));
+      for(const d of linked)btn((hit?"Бланк · ":"Предыдущий бланк · ")+d.Название,()=>showLabDocument(d),box);
+    }
+  }
+  if(p.Срок)for(const q of planned){
+    if(q===p||!q.Срок||Math.abs(Date.parse(p.Срок)-Date.parse(q.Срок))>7*86400000)continue;
+    const base=t=>t.replace(/^ОАК с .*/,"ОАК").replace(/^ОАМ с .*/,"ОАМ");
+    const common=examTests(q).filter(t=>tests.map(base).includes(base(t)));
+    if(common.length)el("small","Также "+shortDate(q.Срок)+" · "+common.join(", "),item).className="exam-overlap";
+  }
+}
+function examOptions(f,p){
+  const label=el("label","Раздел плана",f),type=el("select",undefined,label);
+  for(const name of examTypes)type.add(new Option(name,name));
+  type.value=examType(p||{});
+  const tests=field(f,"Состав · один показатель на строку","textarea",p?examTests(p).join("\n"):"");
+  const question=field(f,"Уточнить у врача","text",p?.planQuestion||"");
+  const from=field(f,"Искать результаты начиная с","date",p?.planFrom||p?.Дата||today());
+  const box=el("details",undefined,f);
+  el("summary","Документы с назначением",box);
+  const selected=new Set((p?.planSources||"").split("\n").filter(Boolean));
+  for(const d of availableLabRows("labDocument").sort((a,b)=>b.Дата.localeCompare(a.Дата))){
+    const row=el("label",undefined,box),c=el("input",undefined,row),id=keys.get(d);
+    c.type="checkbox";c.checked=selected.has(id);c.style.width="auto";
+    c.onchange=()=>c.checked?selected.add(id):selected.delete(id);
+    row.append(" "+shortDate(d.Дата)+" · "+d.Название);
+  }
+  return ()=>({planType:type.value,planTests:tests.value.trim()||f.querySelector("input").value.trim(),planQuestion:question.value.trim(),planSources:[...selected].join("\n"),planFrom:from.value});
+}
 function renderLabPlan() {
   const panel = el("details");
   panel.className = "exam-plan";
@@ -6305,11 +6394,25 @@ function renderLabPlan() {
     panel.before(el("p", label + " — " + shortDate(next.review)));
   }
   btn("Добавить пункт плана", () => editLabPlan(), panel);
+  const docs=availableLabRows("labDocument"),points=availableLabRows("labMeasure");
+  const filters=el("div",undefined,panel);
+  filters.className="plan-filters";
+  const cards=[];
+  for(const type of ["Все",...examTypes]){
+    const count=planned.filter(p=>type==="Все"||type===examType(p)).length;
+    const b=btn(type+" · "+count,()=>{
+      for(const child of filters.children)child.setAttribute("aria-pressed",String(child===b));
+      for(const [card,row] of cards)card.hidden=type!=="Все"&&type!==examType(row);
+    },filters);
+    b.setAttribute("aria-pressed",String(type==="Все"));
+  }
   for (const p of planned.sort((a, b) =>
     (a["Срок"] || "9999").localeCompare(b["Срок"] || "9999"),
   )) {
     const item = el("article", undefined, panel);
     markDestination(item,p)
+    cards.push([item,p]);
+    el("small",examType(p)+(p.Срок&&p.Срок<today()?" · Сверить срок":p.Срок?"":p["Последняя сдача"]?" · Выполнено":" · Без даты"),item).className="plan-kind";
     el("strong", p["Анализы"], item);
     el(
       "p",
@@ -6324,7 +6427,7 @@ function renderLabPlan() {
     if (p["Последняя сдача"])
       el(
         "small",
-        "Последний результат — " + shortDate(p["Последняя сдача"]),
+        (examType(p)==="Консультации"?"Последний приём — ":"Последний результат — ") + shortDate(p["Последняя сдача"]),
         item,
       );
     if (p["Источник / примечание"]) el("p", p["Источник / примечание"], item);
@@ -6333,7 +6436,7 @@ function renderLabPlan() {
     if (p.examDates)
       el(
         "p",
-        "Сдано · " + p.examDates.split("\n").map(shortDate).join(", "),
+        (examType(p)==="Консультации"?"Посещения · ":"Сдано · ") + p.examDates.split("\n").map(shortDate).join(", "),
         item,
       );
     if (p.repeatRule)
@@ -6347,6 +6450,7 @@ function renderLabPlan() {
               { d: "дн.", w: "нед.", m: "мес." }[p.repeatRule.slice(-1)],
         item,
       );
+    examInfo(item,p,planned,docs,points);
     examActions(item, p, !data.lab.includes(p));
     if (data.lab.includes(p))
       btn("Изменить пункт плана", () => editLabPlan(p), item);
@@ -6364,6 +6468,7 @@ function editLabPlan(previous) {
   const inputs = labPlanFields.map(([name, type, value, required]) =>
     field(f, name, type, previous?.[name] ?? value, required),
   );
+  const options=examOptions(f,previous);
   const b = el("button", "Сохранить пункт плана", f);
   b.type = "submit";
   b.className = "primary";
@@ -6373,6 +6478,9 @@ function editLabPlan(previous) {
       labPlanFields.map(([name], i) => [name, inputs[i].value.trim()]),
     );
     if (!values["Анализы"]) return;
+    Object.assign(values,options());
+    if(previous&&previous["Последняя сдача"]!==values["Последняя сдача"])values.planChecked="";
+    if(values["Последняя сдача"]&&!values.Срок&&(!previous||previous["Последняя сдача"]!==values["Последняя сдача"]||previous.Периодичность!==values.Периодичность))values.Срок=nextExam(values["Последняя сдача"],repeatRule(values));
     commit(() =>
       previous
         ? Object.assign(
