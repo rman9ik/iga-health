@@ -6853,7 +6853,20 @@ function labDeviation(r,ref) {
   const top = Number(r["Верхняя граница"] || r.Значение);
   const high = ref[4] === "absence" || (ref[1] !== null && (ref[2] ? top >= ref[1] : top > ref[1]));
   const kind = low ? (high ? "both" : "low") : "high";
-  return {kind,...deviations[kind]};
+  const result = {kind,...deviations[kind],percent:null};
+  const limit = low ? ref[0] : ref[1];
+  const value = low ? Number(r.Значение) : top;
+  const percent = Math.abs(value-limit)/Math.abs(limit)*100;
+  if (kind === "both" || ref[4] === "absence" || !limit || !Number.isFinite(percent)) {
+    result.label += " · % недоступен";
+  } else if (percent === 0) {
+    result.percent = 0;
+    result.label = "🔴 На исключённой границе · 0 %";
+  } else {
+    result.percent = percent;
+    result.label += " на " + (percent < 0.1 ? "< 0,1" : percent.toLocaleString("ru-RU",{maximumFractionDigits:1})) + " %";
+  }
+  return result;
 }
 function labStatus(r, ref) {
   if (ref?.[4] === "note") return "Без нормы";
@@ -7100,6 +7113,13 @@ function renderLabTrends() {
   });
   const count = el("small", undefined, panel);
   count.setAttribute("aria-live", "polite");
+  const sortBox = el("div",undefined,panel);
+  const order = el("select",undefined,el("label","Сортировка отклонений",sortBox));
+  order.add(new Option("Сначала наибольшие","desc"));
+  order.add(new Option("Сначала наименьшие","asc"));
+  order.add(new Option("По группам","groups"));
+  el("small","Процент от нарушенной границы нормы. Для диапазона берём крайнее значение. При нулевой или текстовой норме и выходе за обе границы процент недоступен.",sortBox);
+  order.onchange = () => { labMetric = ""; refresh(); };
   let mode = "Все";
   const tabs = ["Все", "В норме", "Отклонения", "Со справочной нормой", "Без нормы"].map((name) => {
     const button = btn(
@@ -7142,6 +7162,8 @@ function renderLabTrends() {
     const totals = {inside:0,out:0,neutral:0,high:0,low:0,both:0};
     select.replaceChildren();
     const groups = new Map();
+    const ranked = [];
+    sortBox.hidden = mode !== "Отклонения";
     for (const [key, entries] of visibleSeries) {
       const r = entries.at(-1),
         group = r["Группа"] || "Другие показатели";
@@ -7158,12 +7180,28 @@ function renderLabTrends() {
       const comparison = mode === "Отклонения" ? labDeviation(r,refs.get(r)) : guideComparison(r,overlays.get(r));
       if (comparison) totals[comparison.kind]++;
       if (guideMode && comparison?.kind !== guideMode) continue;
+      if (!sortBox.hidden && order.value !== "groups") {
+        ranked.push({key,title,comparison});
+        continue;
+      }
       if (!groups.has(group)) {
         const g = el("optgroup", undefined, select);
         g.label = group;
         groups.set(group, g);
       }
       el("option", comparison ? comparison.label+" · "+title : title, groups.get(group)).value = key;
+    }
+    if (ranked.length) {
+      const direction = order.value === "asc" ? 1 : -1;
+      ranked.sort((a,b) => {
+        const x = a.comparison.percent, y = b.comparison.percent;
+        return Number(x === null)-Number(y === null) ||
+          direction*(x-y) || a.title.localeCompare(b.title,"ru");
+      });
+      const group = el("optgroup",undefined,select);
+      group.label = order.selectedOptions[0].text;
+      for (const row of ranked)
+        el("option",row.comparison.label+" · "+row.title,group).value = row.key;
     }
     for (const { name, button } of tabs) {
       button.textContent = name + " · " + counts.get(name);
