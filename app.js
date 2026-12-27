@@ -140,6 +140,7 @@ function openReminder(){
   if(!rows.length&&!verified)return
   pendingReminder=null
   if(new URLSearchParams(location.search).has("reminder"))history.replaceState(null,"",location.pathname)
+  if(date===today()&&quickReminder(kind,date,time))return
   const item=dailyRoutine(date).find(x=>x.time===time&&x.metrics)
   if(kind==="monitor"&&(!item||routineMissing(item,date).length)){
     openMeasurements(date,item,time)
@@ -1951,20 +1952,59 @@ function snoozeClock(time,now,delta){
   const total=Number(base.slice(0,2))*60+Number(base.slice(3))+delta
   return total>=1440?"":String(Math.floor(total/60)).padStart(2,"0")+":"+String(total%60).padStart(2,"0")
 }
+function quickReminder(kind,date,time){
+  const events=agendaFor(date).filter(e=>e.time===time&&(e.m?"med":e.item.metrics?"monitor":"routine")===kind)
+  if(!events.length&&kind==="monitor"&&!availableLabRows("dailyRoutine").some(x=>x.Дата<=date))return false
+  const dialog=labDialog((kind==="med"?"Приём лекарств":kind==="monitor"?"Мониторинг":"Событие")+" · "+time)
+  dialog.classList.add("quick-reminder")
+  if(!events.length){
+    el("p","Нет ожидающих событий на это время. Возможно, событие уже отмечено или перенесено.",dialog)
+    btn("Открыть расписание",()=>{dialog.close();day=date;go("med")},dialog)
+    return true
+  }
+  const clock=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Almaty",hour:"2-digit",minute:"2-digit",hourCycle:"h23"})
+  for(const event of events){
+    const {m,item,missing}=event
+    const row=el("section",undefined,dialog)
+    el("strong",m?m.name:item.title,row)
+    if(m||missing.length)el("small",m?[m.dose,m.doseDetail].filter(Boolean).join(" · "):missing.join(", "),row)
+    function act(status){
+      if(!dialog.isConnected||!dialog.open||doctor||busy||dirty)return
+      if(today()!==date||!agendaFor(date).some(e=>e.time===time&&(m?m===e.m:item===e.item))){
+        dialog.close();note("Событие изменилось. Проверьте расписание.");return
+      }
+      if(m)recordDose(m,date,status)
+      else {dialog.close();openMeasurements(date,item,time,true)}
+    }
+    if(m){
+      btn("Принял",()=>act("Принял"),row).className="primary"
+      btn("Пропустить",()=>act("Пропустил"),row)
+    }else if(item.metrics)btn("Внести показатели",()=>act(),row).className="primary"
+    delayControls(event,clock,dialog,row)
+  }
+  el("small","Перенос действует только сегодня после синхронизации.",dialog)
+  return true
+}
 function snoozeEvent({date,time,m,item},clock){
   if(doctor||busy||dirty||today()!==date)return
   const dialog=labDialog("Отложить на сегодня")
   dialog.classList.add("snooze")
   const name=m?m.name:item.title
   el("strong",time+" · "+name,dialog)
+  delayControls({date,time,m,item},clock,dialog,dialog)
+  el("small","После синхронизации напоминание перенесётся только на сегодня. Остальные дни не изменятся.",dialog)
+}
+function delayControls({date,time,m,item},clock,dialog,parent){
   const now=clock.format(new Date())
-  el("p",time>now?"Прибавить к времени события":"Отложить от текущего времени",dialog)
-  const options=el("div",undefined,dialog)
+  el("p",time>now?"Прибавить к времени события":"Отложить от текущего времени",parent)
+  const options=el("div",undefined,parent)
   options.className="delay-options"
-  const input=field(dialog,"Другое время сегодня · Алматы","time","",true)
+  const custom=parent===dialog?parent:el("details",undefined,parent)
+  if(custom!==parent)el("summary","Другое время",custom)
+  const input=field(custom,"Другое время сегодня · Алматы","time","",true)
   input.addEventListener("input",event=>event.stopPropagation())
   input.min=snoozeClock(time,now,1)||"23:59"
-  const error=el("p","",dialog)
+  const error=el("p","",parent)
   error.setAttribute("role","alert")
   function apply(t){
     if(!dialog.open||!dialog.isConnected||doctor||busy||dirty)return
@@ -1993,13 +2033,13 @@ function snoozeEvent({date,time,m,item},clock){
     el("small",t||"Завтра",b)
     b.disabled=!t
   }
-  const save=btn("Перенести на выбранное время",()=>apply(input.value),dialog)
+  const save=btn("Перенести на выбранное время",()=>apply(input.value),custom)
   save.className="primary"
   if(!snoozeClock(time,now,1)){
     save.disabled=input.disabled=true
     error.textContent="Сегодня уже нет более позднего времени."
   }
-  el("small","После синхронизации напоминание перенесётся только на сегодня. Остальные дни не изменятся.",dialog)
+
 }
 function agendaCard(date){
   const card=el("section")

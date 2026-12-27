@@ -990,3 +990,10 @@ main form>h3{font-size:1rem;color:var(--accent);border-bottom:1px solid var(--li
   nav#nav button{font-size:clamp(10px,2.95vw,13px);padding:2px}
   .today-heading .primary{font-size:.83rem}
 }
+
+.quick-reminder { width:min(92vw,28rem); max-height:85dvh; overflow:auto }
+.quick-reminder section { border-top:1px solid currentColor; margin-block:1rem; padding-top:.9rem }
+.quick-reminder strong,.quick-reminder small { display:block; margin-bottom:.5rem }
+.quick-reminder section > button { margin-right:.4rem }
+.quick-reminder details { margin-top:.8rem }
+.quick-reminder [role=alert]:empty { display:none }
