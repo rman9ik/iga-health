@@ -493,6 +493,7 @@ setInterval(() => {
 }, 45000);
 let epoch = 0;
 function lock() {
+  updateAgenda=null
   document.querySelector("#live-warning")?.remove();
   resetFiles();
   labMetric = "";
@@ -1909,8 +1910,104 @@ function sectionPicker(title,items,current,choose){
     b.setAttribute("aria-pressed",String(current===key))
   }
 }
+function agendaFor(date){
+  const events=[]
+  for(const m of dailyMeds(date)){
+    if(!data.logs[date+"|"+m.id]?.status)events.push({date,time:doseTime(m,date),m})
+  }
+  for(const item of dailyRoutine(date)){
+    const missing=item.metrics?routineMissing(item,date):[]
+    if(!item.metrics||missing.length)events.push({date,time:item.time,item,missing})
+  }
+  return events.sort((a,b)=>a.time.localeCompare(b.time))
+}
+function nextAgenda(date,now){
+  const list=agendaFor(date)
+  const earlier=list.filter(e=>e.time<now&&(e.m||e.item.metrics)).reverse()
+  let upcoming=list.filter(e=>e.time>=now)
+  if(!upcoming.length){
+    const tomorrow=scheduleOffset(date,1)
+    const starts=new Set([tomorrow])
+    for(const r of availableLabRows("dailyRoutine"))if(r.Дата>date)starts.add(r.Дата)
+    for(const m of data.meds){
+      if(m.startDate>date)starts.add(m.startDate)
+      for(const rule of (m.timeRules||"").split(","))if(rule.slice(0,10)>date)starts.add(rule.slice(0,10))
+    }
+    for(const start of [...starts].sort()){
+      for(let i=0;i<7&&!upcoming.length;i++)upcoming=agendaFor(scheduleOffset(start,i))
+      if(upcoming.length)break
+    }
+  }
+  return {earlier,next:upcoming.filter(e=>e.time===upcoming[0].time)}
+}
+let updateAgenda=null
+function tickAgenda(){
+  if(!document.hidden&&!busy&&!dirty&&tab==="today"&&db&&updateAgenda)updateAgenda()
+}
+setInterval(tickAgenda,10000)
+document.addEventListener("visibilitychange",tickAgenda)
+function agendaCard(date){
+  const card=el("section")
+  card.className="next-event"
+  const clock=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Almaty",hour:"2-digit",minute:"2-digit",hourCycle:"h23"})
+  let minute="",activeSlot=""
+  function showEvent(e,parent,late=false){
+    const row=el("div",undefined,parent)
+    row.className="event-line"
+    const text=el("div",undefined,row)
+    const {item,m,time}=e
+    el("strong",(late?time+" · ":"")+(m?m.name:item.title),text)
+    if(m||e.missing.length)el("small",m?[m.dose,m.doseDetail].filter(Boolean).join(" · "):e.missing.join(", "),text)
+    if(doctor||e.date!==date)return
+    const valid=()=>card.isConnected&&today()===date&&tab==="today"&&!busy&&!dirty
+    if(m)btn("Отметить приём",()=>{
+      if(!valid()||data.logs[date+"|"+m.id]?.status)return
+      if(confirm("Вы уже приняли "+m.name+" · "+m.dose+"? Время по расписанию — "+time+"." )&&valid())recordDose(m,date,"Принял")
+    },row)
+    else if(item.metrics)btn("Внести показатели",()=>{
+      if(valid())openMeasurements(date,item,time,true)
+    },row)
+  }
+  updateAgenda=()=>{
+    if(!card.isConnected)return
+    if(today()!==date){if(!doctor)render();return}
+    const now=clock.format(new Date())
+    if(now===minute)return
+    minute=now
+    const expanded=card.querySelector("details")?.open
+    const {earlier,next}=nextAgenda(date,now)
+    const slot=next.length?next[0].date+"@"+next[0].time:"none"
+    if(slot!==activeSlot){
+      card.replaceChildren()
+      card.hidden=!next.length&&!earlier.length
+    }
+    if(next.length){
+      const first=next[0]
+      const days=(Date.parse(first.date)-Date.parse(date))/86400000
+      const mins=t=>Number(t.slice(0,2))*60+Number(t.slice(3))
+      const left=days*1440+mins(first.time)-mins(now)
+      const wait=[Math.floor(left/1440)+" дн.",Math.floor(left%1440/60)+" ч",left%60+" мин"].filter(s=>!s.startsWith("0 ")).join(" ")
+      if(slot===activeSlot){card.querySelector(".event-head span").textContent=left?"Через "+wait:"Сейчас";return}
+      const head=el("div",undefined,card)
+      head.className="event-head"
+      el("strong",(days===0?"Ближайшее событие":days===1?"Завтра":shortDate(first.date))+" · "+first.time,head)
+      el("span",left?"Через "+wait:"Сейчас",head)
+      for(const event of next)showEvent(event,card)
+    }
+    if(slot===activeSlot)return
+    activeSlot=slot
+    if(earlier.length){
+      const past=el("details",undefined,card)
+      el("summary","Ранее сегодня без отметки · "+earlier.length,past)
+      past.open=!!expanded||!next.length
+      for(const event of earlier)showEvent(event,past,true)
+    }
+  }
+  updateAgenda()
+}
 function overview() {
   const date = today();
+  agendaCard(date)
   const scheduledToday = dailyMeds(date);
   const done = scheduledToday.filter(
     (m) => data.logs[date + "|" + m.id]?.status === "Принял",
@@ -4332,6 +4429,7 @@ function settings() {
 }
 function render() {
   if (doctor ? !data : !db) return;
+  updateAgenda=null
   dirty = false;
   if (!doctor) document.querySelector("#refresh").hidden = true;
   main.replaceChildren();
@@ -5443,8 +5541,8 @@ function routineMissing(item,date){
   const fields={"АД":["АД верхнее","АД нижнее"],"Пульс":["Пульс"],"Вес":["Вес кг"],"Температура":["Температура °C"],"Сатурация":["SpO2 %"],"Самочувствие":["Самочувствие / моча / высыпания"]}
   return (item.metrics||"").split(",").filter(Boolean).filter(m=>!entries.some(x=>fields[m]?.every(k=>String(x[k]??"").trim())))
 }
-function openMeasurements(date,item,time=item?.time){
-  tab="health";page=0
+function openMeasurements(date,item,time=item?.time,fromHome=false){
+  tab=fromHome?"today":"health";page=0
   const names={"АД":["АД верхнее","АД нижнее"],"Пульс":["Пульс"],"Вес":["Вес кг"],"Температура":["Температура °C"],"Сатурация":["SpO2 %"],"Самочувствие":["Самочувствие / моча / высыпания"]}
   const list=item?routineMissing(item,date):["АД","Пульс","Вес","Температура","Сатурация"]
   const fields=healthFields(date).filter(([key])=>["Дата","Время",...list.flatMap(x=>names[x])].includes(key))
