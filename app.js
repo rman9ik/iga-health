@@ -242,6 +242,9 @@ function status(current = rows) {
   $("#review").textContent = "Разобрать конфликты (" + conflicts + ")";
 }
 function display(list) {
+  if(!restoring && db && !doctor && !dirty && !busy && !pendingReminder &&
+     main.querySelector(".lab-trends,.plan-filters,.file-tools,.directory-tabs"))
+    restoring=currentPullView(scrollY);
   rows = list.sort(
     (a, b) => a.created.localeCompare(b.created) || a.key.localeCompare(b.key),
   );
@@ -480,7 +483,9 @@ $("#review").onclick = () => {
   tab = "account";
   refresh(db, true);
 };
-main.addEventListener("input", () => (dirty = true));
+main.addEventListener("input", e => {
+  if (!e.target.matches("[data-view-filter]")) dirty = true;
+});
 window.addEventListener("offline", () => status());
 window.addEventListener("online", () => {
   status();
@@ -546,6 +551,7 @@ async function enter(owner, address = "", device = false, needsLogin = false) {
   page = 0;
   calendarDay = day = today();
   if (!device && !needsLogin) localStorage.setItem(remembered, owner);
+  resumePullView();
   await refresh(store, true);
   schedule(0);
 }
@@ -4127,9 +4133,10 @@ function privatePage(profile = false) {
     el("p", email);
     passwordPanel(owner);
   }
+  let directoryState = !profile && restoring?.directory;
   let state,
-    kind = profile ? "Профиль" : "ДМС",
-    query = "";
+    kind = profile ? "Профиль" : directoryState?.kind || "ДМС",
+    query = directoryState?.query || "";
   async function load() {
     content.replaceChildren();
     el("p", "Загрузка…", content);
@@ -4332,12 +4339,18 @@ function privatePage(profile = false) {
         ].sort((a, b) => a.localeCompare(b, "ru")))
           city.add(new Option(name, name));
         direct = field(content, "Только прямой доступ", "checkbox");
+        if(directoryState){
+          city.value=directoryState.city || "";
+          direct.checked=!!directoryState.direct;
+        }
         city.onchange = direct.onchange = () => {
           dirty = false;
           draw();
         };
       }
       const search = field(content, "Поиск", "search", query);
+      content.getViewFilters=()=>({kind,query,city:city?.value,direct:direct?.checked});
+      directoryState=null;
       search.placeholder = "Название, адрес, врач или телефон";
       search.oninput = () => {
         query = search.value;
@@ -5023,6 +5036,11 @@ function render() {
     export: exports,
     account,
   })[tab]();
+  if(restoring){
+    const view=restoring;
+    restoring=null;
+    restorePosition(view);
+  }
 }
 const shortDate = (d) => d.split("-").reverse().join(".");
 function prescriptionSources(card, group) {
@@ -6513,14 +6531,17 @@ function renderLabPlan() {
   const docs=availableLabRows("labDocument"),points=availableLabRows("labMeasure");
   const filters=el("div",undefined,panel);
   filters.className="plan-filters";
+  let selectedType=restoring?.plan || "Все";
+  filters.getViewFilters=()=>selectedType;
   const cards=[];
   for(const type of ["Все",...examTypes]){
     const count=planned.filter(p=>type==="Все"||type===examType(p)).length;
     const b=btn(type+" · "+count,()=>{
+      selectedType=type;
       for(const child of filters.children)child.setAttribute("aria-pressed",String(child===b));
       for(const [card,row] of cards)card.hidden=type!=="Все"&&type!==examType(row);
     },filters);
-    b.setAttribute("aria-pressed",String(type==="Все"));
+    b.setAttribute("aria-pressed",String(type===selectedType));
   }
   for (const p of planned.sort((a, b) =>
     (a["Срок"] || "9999").localeCompare(b["Срок"] || "9999"),
@@ -6528,6 +6549,7 @@ function renderLabPlan() {
     const item = el("article", undefined, panel);
     markDestination(item,p)
     cards.push([item,p]);
+    item.hidden=selectedType!=="Все" && selectedType!==examType(p);
     el("small",examType(p)+(p.Срок&&p.Срок<today()?" · Сверить срок":p.Срок?"":p["Последняя сдача"]?" · Выполнено":" · Без даты"),item).className="plan-kind";
     const reviewMed=p.reviewFor&&data.meds.find(m=>m.id===p.reviewFor);
     el("strong", reviewMed ? reviewMed.name+" · "+reviewMed.reviewName+(p.Срок?" — "+shortDate(p.Срок):"") : p["Анализы"], item);
@@ -7475,6 +7497,21 @@ function renderLabTrends() {
   chart.addEventListener("click", (event) => openSource(choosePoint(event)));
   chart.addEventListener("pointerleave", () => points.length && show(points.at(-1)));
   search.oninput = refresh;
+  for(const field of [picker,search,order,select,from,to])field.dataset.viewFilter="";
+  panel.getViewFilters=()=>({period:picker.value,from:from.value,to:to.value,
+    query:search.value,mode,guideMode,order:order.value,metric:labMetric});
+  const saved=restoring?.lab;
+  if(saved){
+    picker.value=saved.period;
+    from.value=saved.from;
+    to.value=saved.to;
+    from.dataset.initialized="1";
+    search.value=saved.query;
+    mode=saved.mode;
+    guideMode=saved.guideMode;
+    order.value=saved.order;
+    labMetric=saved.metric;
+  }
   refresh();
 }
 function drawLabTrends(canvas, records, refs, overlays) {
@@ -8002,6 +8039,7 @@ function photo() {
   if (!Array.from(filter.options).some((o) => o.value === fileFilter))
     fileFilter = "Все";
   filter.value = fileFilter;
+  search.dataset.viewFilter=filter.dataset.viewFilter="";
   const order = btn(
     "",
     () => {
@@ -8505,12 +8543,59 @@ function exports() {
       }
     });
 }
+let restoring=null;
+const pullKey="iga-pull-view-94";
+function currentPullView(offset){
+  const filters=selector=>main.querySelector(selector)?.getViewFilters?.();
+  const view={owner:db.owner,time:Date.now(),tab,page,day,labView,scheduleView,
+    wellnessPeriod,wellnessDetails,iqMonday,iqSelected,iqPeriod,
+    missingOnly,fileFilter,fileQuery,oldestFirst,lab:filters(".lab-trends"),
+    plan:filters(".plan-filters"),directory:filters(".directory"),
+    y:Math.max(0,offset),
+    open:[...main.querySelectorAll("details")].map((d,i)=>d.open?i:-1).filter(i=>i>=0)};
+  return view;
+}
+function resumePullView(){
+  try {
+    const v=JSON.parse(sessionStorage.getItem(pullKey));
+    sessionStorage.removeItem(pullKey);
+    if(!v || v.owner!==db.owner || Date.now()-v.time>300000 || pendingReminder ||
+       !Object.hasOwn(screens,v.tab) || doctor || recovering) return;
+    if((local||expired)&&["guest","sharing","reminders","inbox"].includes(v.tab))return;
+    if(!["trends","plan","visits","files"].includes(v.labView) ||
+       !["all","med","routine"].includes(v.scheduleView) ||
+       ![v.day,v.iqMonday,v.iqSelected].every(d=>d==null||/^\d{4}-\d\d-\d\d$/.test(d)) ||
+       !Array.isArray(v.open) || !Array.isArray(v.wellnessDetails))return;
+    ({tab,page,day,labView,scheduleView,wellnessPeriod,wellnessDetails,iqMonday,
+      iqSelected,iqPeriod,missingOnly,fileFilter,fileQuery,oldestFirst}=v);
+    restoring=v;
+  } catch {}
+}
+function restorePosition(view){
+  const heading=main.querySelector(".screen-title");
+  const began=performance.now(),until=began+4500;
+  let stopped=false;
+  function stop(){
+    stopped=true;
+    for(const type of ["touchstart","wheel","keydown","pointerdown"])window.removeEventListener(type,stop);
+  }
+  for(const type of ["touchstart","wheel","keydown","pointerdown"])window.addEventListener(type,stop,{passive:true});
+  function place(){
+    if(stopped||!heading?.isConnected||performance.now()>until)return stop();
+    main.querySelectorAll("details").forEach((node,i)=>{node.open=view.open.includes(i)});
+    window.scrollTo({top:view.y,behavior:"instant"});
+    if(performance.now()-began<450 || Math.abs(scrollY-view.y)>1 || main.querySelectorAll("details").length<=Math.max(-1,...view.open))
+      setTimeout(place,100);
+    else stop();
+  }
+  requestAnimationFrame(()=>requestAnimationFrame(place));
+}
 function enablePullRefresh(reg) {
   const hint = el("div","",document.body);
   hint.className = "pull-hint";
   hint.setAttribute("role","status");
   hint.hidden = true;
-  let start, ready=false, checking=false, timerId;
+  let start, ready=false, checking=false, timerId, offset=0;
   function protectedInput(){
     return dirty || busy || document.querySelector("dialog[open],form[aria-busy=true]");
   }
@@ -8526,8 +8611,12 @@ function enablePullRefresh(reg) {
     return true;
   }
   function reload(){
-    if(!blocked())location.reload();
-    else checking=false;
+    if(blocked()){checking=false;return}
+    if(checking && db){
+      try {sessionStorage.setItem(pullKey,JSON.stringify(currentPullView(offset)))}
+      catch {checking=false;message("Не удалось сохранить положение страницы",2800);return}
+    }
+    location.reload();
   }
   navigator.serviceWorker.addEventListener("controllerchange",()=>{
     if(checking || !$("#update").hidden) reload();
@@ -8570,18 +8659,22 @@ function enablePullRefresh(reg) {
   }
   document.addEventListener("touchstart",e=>{
     cancel();
-    if(checking || e.touches.length!==1 || scrollY>0 || !db ||
+    if(checking || e.touches.length!==1 || !db ||
        document.querySelector("dialog[open]") ||
        e.target.closest("input,textarea,select,canvas,[contenteditable],iframe"))return;
     for(let n=e.target;n && n!==document.body;n=n.parentElement)
       if(n.scrollTop>0)return;
     const t=e.touches[0];
-    if(t.clientX>24 && t.clientX<innerWidth-24)start={x:t.clientX,y:t.clientY};
+    if(t.clientX>24 && t.clientX<innerWidth-24)start={x:t.clientX,y:t.clientY,offset:scrollY,time:performance.now()};
   },{passive:true});
   document.addEventListener("touchmove",e=>{
     if(!start)return;
     const t=e.touches[0],dy=t.clientY-start.y;
-    if(e.touches.length!==1 || dy<0 || scrollY>0 || Math.abs(t.clientX-start.x)>Math.max(12,dy*.75))return cancel();
+    if(e.touches.length!==1 || dy<0 || Math.abs(t.clientX-start.x)>Math.max(12,dy*.75))return cancel();
+    if(start.offset>0){
+      if(dy<5)return;
+      if(performance.now()-start.time<350 || Math.abs(scrollY-start.offset)>2 || !e.cancelable)return cancel();
+    }
     if(e.cancelable)e.preventDefault();
     ready=dy>=96;
     message(ready?"↻ Отпустите для обновления":"↓ Потяните вниз для обновления");
@@ -8589,6 +8682,7 @@ function enablePullRefresh(reg) {
   document.addEventListener("touchcancel",cancel);
   document.addEventListener("touchend",()=>{
     const run=ready;
+    if(run)offset=start.offset;
     cancel();
     if(run)refreshApp();
   });
