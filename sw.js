@@ -1,4 +1,4 @@
-const CACHE = "iga-shell-v2-rc7-iqos64";
+const CACHE = "iga-shell-v2-rc7-iqos65";
 const unreadCache="iga-unread-v1"
 let badgeTask=Promise.resolve()
 function badge(action,id){

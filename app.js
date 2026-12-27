@@ -2132,7 +2132,8 @@ function iqRows(){
 function iqAdd(start,end){
   const row={iqos:true,Дата:iqDate(start),Время:iqTime(start),start,...(end==null?{}:{end})}
   data.lab.push(row)
-  keys.set(row,"lab:iqos_"+start)
+  const key="lab:iqos_"+start
+  if(!rows.some(r=>r.key===key))keys.set(row,key)
 }
 function iqStats(list,from,to,now){
   let count=0,ms=0
@@ -2146,17 +2147,25 @@ function iqStats(list,from,to,now){
   }
   return {count,ms}
 }
-function iqManual(){
-  const dialog=labDialog("Добавить пропущенный сеанс")
+function iqManual(entry=null){
+  const dialog=labDialog(entry?"Изменить сеанс":"Добавить пропущенный сеанс")
   const form=el("form",undefined,dialog)
-  const date=field(form,"Дата сеанса","date",today(),true)
+  const date=field(form,"Дата сеанса","date",entry?.Дата||today(),true)
   date.max=today()
   const time=field(form,"Начало · Алматы","time","",true)
   time.step=1
+  if(entry)time.value=iqTime(entry.start)
   const minutes=field(form,"Минуты","number","",true)
   const seconds=field(form,"Секунды","number","0",true)
   for(const f of [minutes,seconds]){f.step=1;f.min=0}
   seconds.max=59
+  if(entry){
+    const duration=Math.round((entry.end-entry.start)/1000)
+    minutes.value=Math.floor(duration/60)
+    seconds.value=duration%60
+  }
+  const approx=field(form,"Примерная длительность","checkbox")
+  approx.checked=!!entry?.estimated
   const error=el("p","",form)
   error.setAttribute("role","alert")
   const save=el("button","Сохранить сеанс",form)
@@ -2168,10 +2177,12 @@ function iqManual(){
     const start=Date.parse(date.value+"T"+time.value+"+05:00")
     const end=start+1000*(60*Number(minutes.value)+Number(seconds.value))
     if(!Number.isFinite(end)||end<=start||end>Date.now())return error.textContent="Укажите ненулевую длительность. Сеанс должен уже закончиться."
-    if(iqRows().some(r=>!r.summary&&(start===r.start||start<(r.end??Infinity)&&end>r.start)))return error.textContent="Это время уже занято другим сеансом."
+    if(iqRows().some(r=>r!==entry&&!r.summary&&(start===r.start||start<(r.end??Infinity)&&end>r.start)))return error.textContent="Это время уже занято другим сеансом."
     dialog.close();dirty=false
-    iqPeriod=date.value===today()?"day":"year"
-    commit(()=>iqAdd(start,end))
+    commit(()=>{
+      if(entry)Object.assign(entry,{Дата:iqDate(start),Время:iqTime(start),start,end,estimated:approx.checked})
+      else {iqAdd(start,end);data.lab.at(-1).estimated=approx.checked}
+    })
   }
 }
 function iqosCard(full=false){
@@ -2189,7 +2200,7 @@ function iqosCard(full=false){
     commit(()=>{if(running)running.end=now;else iqAdd(now,null)})
   },card).className="primary"
   if(!full)btn("Журнал IQOS",()=>go("iqos"),card)
-  else btn("Добавить сеанс",iqManual,card)
+  else btn("Добавить сеанс",()=>iqManual(),card)
   el("small",local?"Локальный профиль · Алматы":"Синхронизация с дневником · Алматы",card)
   function tick(){
     const now=Date.now(),from=iqMidnight(today())
@@ -2224,6 +2235,24 @@ function iqosCard(full=false){
     }
   }catch{}
   if(full)iqJournal(list)
+  else if(list.length){
+    const chart=el("div",undefined,card)
+    chart.className="iq-week"
+    const mid=iqMidnight(today()),now=Date.now()
+    const days=Array.from({length:7},(_,i)=>{
+      const t=mid-(6-i)*86400000
+      return {date:shortDate(iqDate(t)).slice(0,5),...iqStats(list,t,t+86400000,now)}
+    })
+    const peak=Math.max(1,...days.map(x=>x.count))
+    chart.setAttribute("aria-label","Количество сеансов IQOS за 7 дней")
+    for(const x of days){
+      const col=btn("",()=>{iqPeriod="week";go("iqos")},chart)
+      col.setAttribute("aria-label","IQOS · "+x.date+" · Сеансов "+x.count+" · "+iqDuration(x.ms))
+      el("span",x.count,col)
+      el("i",undefined,col).style.height=42*x.count/peak+"px"
+      el("span",x.date,col)
+    }
+  }
 }
 function iqJournal(list){
   const panel=el("section")
@@ -2276,13 +2305,24 @@ function iqJournal(list){
   }
   draw()
   el("h3","Все сеансы")
+  if(list.some(r=>r.estimated))el("small","≈ — примерная длительность. Итоги включают эти оценки.")
   if(!list.length)el("p","Сеансов пока нет.")
   for(const r of list){
     if(r.summary&&!r.count)continue
     const row=el("div")
     row.className="iq-entry"
     el("strong",shortDate(r.Дата)+(r.summary?" · Прежний итог": " · "+iqTime(r.start)),row)
-    el("div",r.summary?"Сеансов "+r.count+" · "+iqDuration(r.ms):r.end==null?"Идёт сейчас":iqDuration(r.end-r.start),row)
+    el("div",r.summary?"Сеансов "+r.count+" · "+iqDuration(r.ms):r.end==null?"Идёт сейчас":(r.estimated?"≈ ":"")+iqDuration(r.end-r.start),row)
+    if(!r.summary){
+      const actions=el("div",undefined,row)
+      if(r.end!=null)btn("Изменить",()=>iqManual(r),actions)
+      btn("Удалить",()=>{
+        if(!busy&&!doctor&&row.isConnected&&confirm("Удалить сеанс IQOS за "+shortDate(r.Дата)+" в "+iqTime(r.start)+" на всех синхронизированных устройствах?")){
+          const i=data.lab.indexOf(r)
+          if(i>=0)commit(()=>data.lab.splice(i,1))
+        }
+      },actions)
+    }
   }
 }
 function overview() {

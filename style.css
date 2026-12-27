@@ -1010,3 +1010,9 @@ main form>h3{font-size:1rem;color:var(--accent);border-bottom:1px solid var(--li
 .iq-bars i { flex:1;background:#738cff;border-radius:3px 3px 0 0 }
 .iq-bars i+i { background:#21b9a4 }
 .iq-entry { display:flex;justify-content:space-between;flex-wrap:wrap;padding:.8rem 0;border-bottom:1px solid #80899566;font-variant-numeric:tabular-nums }
+
+.iqos-card .iq-week {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;margin-top:12px}
+.iqos-card .iq-week button {display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;min-width:0;padding:4px 0;margin:0;font-size:clamp(10px,3vw,13px);background:transparent;border:0}
+.iq-week i {width:55%;border-radius:5px;background:linear-gradient(#39b6be,#6475db)}
+.iq-entry {align-items:center;gap:6px}
+.iq-entry button {margin-left:4px}
