@@ -1039,3 +1039,12 @@ main form>h3{font-size:1rem;color:var(--accent);border-bottom:1px solid var(--li
 #update {background:#c51d32;color:#fff;border:1px solid #e74654;font-weight:700}
 #update:hover,#update:active {background:#a51024}
 #update:focus-visible {outline:3px solid #ff6375;outline-offset:3px}
+
+p.dose-status.is-done{color:#13733a;font-weight:700}
+p.dose-status.is-skipped{color:#be1931;font-weight:700}
+p.dose-status.is-empty{color:#606979}
+@media(prefers-color-scheme:dark){
+ p.dose-status.is-done{color:#65df96}
+ p.dose-status.is-skipped{color:#ff8290}
+ p.dose-status.is-empty{color:#b4bac5}
+}

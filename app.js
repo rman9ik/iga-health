@@ -5636,7 +5636,8 @@ function med() {
       let k = day + "|" + m.id;
       a.dataset.slot="med"+doseTime(m,day)
       a.dataset.pending=String(!data.logs[k]?.status)
-      el("p", data.logs[k]?.status || "Нет отметки", a);
+      const status=data.logs[k]?.status || "Нет отметки";
+      el("p",status,a).className="dose-status "+(status==="Принял"?"is-done":status==="Пропустил"?"is-skipped":"is-empty");
       let r = el("div", undefined, a);
       r.className = "dose-actions";
       ["Принял", "Пропустил", "Снять отметку"].forEach((s) =>
@@ -5979,7 +5980,7 @@ function routineRow(item,date){
   if(!doctor&&date>=today())btn("Изменить или убрать",()=>editSchedule(item),card)
   if(!item.metrics)return
   const missing=routineMissing(item,date)
-  el("p",missing.length?missing.join(", "):"✓ Измерения внесены",card)
+  el("p",missing.length?missing.join(", "):"✓ Измерения внесены",card).className=missing.length?"":"dose-status is-done"
   if(!doctor&&date<=today()&&missing.length)btn("Внести измерения",()=>{
     openMeasurements(date,item)
   },card)
@@ -6397,13 +6398,6 @@ function renderLabPlan() {
   panel.className = "exam-plan";
   el("summary", "План анализов и консультаций", panel);
   const planned = examRows();
-  const next = plans()
-    .filter((p) => p.review && (!p.override || planned.includes(p.override)))
-    .sort((a, b) => a.review.localeCompare(b.review))[0];
-  if (next) {
-    const label = next.m.name + " · " + next.m.reviewName;
-    panel.before(el("p", label + " — " + shortDate(next.review)));
-  }
   btn("Добавить пункт плана", () => editLabPlan(), panel);
   const docs=availableLabRows("labDocument"),points=availableLabRows("labMeasure");
   const filters=el("div",undefined,panel);
@@ -6424,11 +6418,12 @@ function renderLabPlan() {
     markDestination(item,p)
     cards.push([item,p]);
     el("small",examType(p)+(p.Срок&&p.Срок<today()?" · Сверить срок":p.Срок?"":p["Последняя сдача"]?" · Выполнено":" · Без даты"),item).className="plan-kind";
-    el("strong", p["Анализы"], item);
+    const reviewMed=p.reviewFor&&data.meds.find(m=>m.id===p.reviewFor);
+    el("strong", reviewMed ? reviewMed.name+" · "+reviewMed.reviewName+(p.Срок?" — "+shortDate(p.Срок):"") : p["Анализы"], item);
     el(
       "p",
       [
-        p["Срок"] ? "Ориентир — " + shortDate(p["Срок"]) : "",
+        p["Срок"] && !reviewMed ? "Ориентир — " + shortDate(p["Срок"]) : "",
         p["Периодичность"],
       ]
         .filter(Boolean)
