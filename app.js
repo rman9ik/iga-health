@@ -780,7 +780,13 @@ async function start() {
     login();
   }
 }
+const shortActions = {add:"Добавить", edit:"Изменить", delete:"Удалить", save:"Сохранить"};
 function setActionColor(button) {
+  if (button.dataset.fullAction) {
+    for (const attr of ["title","aria-label"])
+      if (button.getAttribute(attr) === button.dataset.fullAction) button.removeAttribute(attr);
+    delete button.dataset.fullAction;
+  }
   const label = button.textContent.trim().replace(/^[+＋]\s*/, "");
   const action = /^Добавить(?:\s|$)/i.test(label) ? "add"
     : /^Сохранить(?:\s|$)/i.test(label) ? "save"
@@ -789,9 +795,15 @@ function setActionColor(button) {
     : /^Отмена(?:\s|$)/i.test(label) ? "cancel" : "";
   if (action) button.dataset.actionColor = action;
   else delete button.dataset.actionColor;
+  if (shortActions[action] && button.childNodes.length === 1 && button.firstChild.nodeType === Node.TEXT_NODE) {
+    button.dataset.fullAction = label;
+    if (!button.title) button.title = label;
+    if (!button.hasAttribute("aria-label")) button.setAttribute("aria-label",label);
+    button.firstChild.data = shortActions[action];
+  }
 }
 const buttonLabels = new MutationObserver(changes => {
-  for (const change of changes) setActionColor(change.target);
+  for (const button of new Set(changes.map(change=>change.target))) setActionColor(button);
 });
 function el(tag, text, parent = main) {
   let n = document.createElement(tag);
@@ -7820,10 +7832,14 @@ function photo() {
   documentTabs();
   if (missingOnly) return;
   const actions = el("div");
-  actions.className = "row";
-  btn("Добавить документ", () => labDocumentForm(), actions).className =
+  actions.className = "action-pair file-add-actions";
+  actions.hidden = Boolean(doctor);
+  const docAction = el("div","",actions), photoAction = el("div","",actions);
+  el("small","Документ",docAction);
+  el("small","Фото",photoAction);
+  btn("Добавить документ", () => labDocumentForm(), docAction).className =
     "primary";
-  btn("Добавить фото", photoForm, actions);
+  btn("Добавить фото", photoForm, photoAction);
   const details = el("details");
   el(
     "summary",

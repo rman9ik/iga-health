@@ -1156,13 +1156,26 @@ button[data-action-color="cancel"] { --action-bg:#e8eaee; --action-fg:#424d5d; }
   margin:.5rem 0;
 }
 .iq-entry > div:has(.action-pair) {width:min(100%,24.5rem)}
-:root body .action-pair > button[data-action-color]:not(nav button) {
+.file-add-actions[hidden] {display:none}
+.file-add-actions small { display:block; margin-bottom:4px; text-align:center; }
+:root body .action-pair button[data-action-color]:not(nav button) {
   width:100%;
   margin:0;
   padding:.35rem;
   gap:.3rem;
   min-height:2.875rem;
   font-size:.85rem;
+}
+:root body button[data-full-action]:not(nav button) {
+  white-space:nowrap;
+}
+@media (max-width:374px) {
+  :root body .action-pair button[data-action-color]:not(nav button) {
+    font-size:.78rem;
+    padding-inline:2px;
+    gap:3px;
+  }
+  .action-pair button[data-action-color]::before {flex-basis:14px;height:14px}
 }
 button[data-action-color]::before {
   content:"";
