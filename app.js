@@ -816,7 +816,22 @@ function btn(text, fn, parent = main) {
     return n;
   }
   n.onclick = fn;
+  const previous = n.previousElementSibling;
+  if (n.dataset.actionColor === "delete" && previous?.dataset.actionColor === "edit")
+    pairActions(previous,n);
   return n;
+}
+function pairActions(first,second) {
+  const row = document.createElement("div");
+  row.className = "action-pair";
+  first.before(row);
+  row.append(first,second);
+}
+function cancelForm(form,handler) {
+  const submit = form.querySelector('button[data-action-color="save"][type="submit"]');
+  const cancel = btn("Отмена",handler,form);
+  cancel.type = "button";
+  if (submit) pairActions(submit,cancel);
 }
 function field(parent, name, type = "text", value = "", required = false) {
   let l = el("label", name, parent),
@@ -4416,7 +4431,7 @@ function privatePage(profile = false) {
     );
     save.type = "submit";
     save.className = "primary";
-    btn("Отмена", show, content);
+    cancelForm(form, show);
     const error = el("p", "", content);
     error.role = "alert";
     async function write(info) {
@@ -5586,7 +5601,7 @@ function editSchedule(item=null,medicine=false){
       })
     }
   })
-  btn("Отмена",render)
+  cancelForm(f,render)
 }
 function med() {
   const nowDay = today();
@@ -5827,7 +5842,7 @@ function editMed(m) {
       else data.meds[i] = n;
     });
   };
-  btn("Отмена", render);
+  cancelForm(f, render);
 }
 function records(key, fields) {
   btn({health:"Добавить измерения",stock:"Добавить препарат",lab:"Добавить обследование"}[key]||"Добавить запись", () => recordForm(key, fields)).className = "primary";
@@ -5967,7 +5982,7 @@ function recordForm(key, fields, editing, routineSlot, heading) {
       }
     });
   };
-  btn("Отмена", () => {
+  cancelForm(f, () => {
     render();
     focusScreen();
   });
@@ -6518,7 +6533,7 @@ function editLabPlan(previous) {
         : data.lab.push({ ...values, labPlan: true, Дата: today() }),
     );
   };
-  btn("Отмена", () => {
+  cancelForm(f, () => {
     render();
     focusScreen();
   });
@@ -6640,7 +6655,7 @@ function labDocumentForm(point) {
       b.textContent="Сохранить бланк"; b.disabled=false;
     }
   };
-  btn("Отмена", () => {
+  cancelForm(f, () => {
     render();
     focusScreen();
   });
@@ -6988,7 +7003,7 @@ function editLabResult(template, editing = false) {
       editing ? Object.assign(template, result) : data.lab.push(result),
     );
   };
-  btn("Отмена", () => {
+  cancelForm(f, () => {
     render();
     focusScreen();
   });
@@ -8058,7 +8073,7 @@ function photoForm() {
       alert("Не удалось прочитать фото. Попробуйте JPEG или PNG до 16 МБ.");
     }
   };
-  btn("Отмена", () => {
+  cancelForm(f, () => {
     render();
     focusScreen();
   });

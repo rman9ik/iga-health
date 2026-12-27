@@ -1113,10 +1113,16 @@ p.dose-status.is-empty{color:#606979}
 .lab-dates:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:8px}.lab-dates label,.lab-dates input{min-width:0;width:100%;box-sizing:border-box}.lab-period small{display:block;margin:.4rem 0}.lab-trends [hidden]{display:none!important}
 
 /* Shared action colors, including buttons inside dialogs. */
-button[data-action-color="add"],button[data-action-color="save"] { --action-bg:#137545; }
-button[data-action-color="edit"] { --action-bg:#215fc4; }
-button[data-action-color="delete"] { --action-bg:#bb263d; }
-button[data-action-color="cancel"] { --action-bg:#576377; }
+button[data-action-color="add"],button[data-action-color="save"] { --action-bg:#dcece4; --action-fg:#265840; }
+button[data-action-color="edit"] { --action-bg:#e1eaf6; --action-fg:#324f79; }
+button[data-action-color="delete"] { --action-bg:#f5e3e4; --action-fg:#883841; }
+button[data-action-color="cancel"] { --action-bg:#e8eaee; --action-fg:#424d5d; }
+@media (prefers-color-scheme:dark) {
+  button[data-action-color="add"],button[data-action-color="save"] { --action-bg:#253f37; --action-fg:#b6deca; }
+  button[data-action-color="edit"] { --action-bg:#293b54; --action-fg:#c0d6f4; }
+  button[data-action-color="delete"] { --action-bg:#492e38; --action-fg:#f0bdc3; }
+  button[data-action-color="cancel"] { --action-bg:#363b49; --action-fg:#d3d7df; }
+}
 :root body button[data-action-color]:not(nav button) {
   display:inline-flex;
   align-items:center;
@@ -1138,8 +1144,25 @@ button[data-action-color="cancel"] { --action-bg:#576377; }
   overflow-wrap:anywhere;
   text-align:center;
   background:var(--action-bg);
-  border-color:var(--action-bg);
-  color:#fff;
+  border-color:color-mix(in srgb,var(--action-fg) 20%,var(--action-bg));
+  color:var(--action-fg);
+}
+.action-pair {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px;
+  width:min(100%,24.5rem);
+  min-width:0;
+  margin:.5rem 0;
+}
+.iq-entry > div:has(.action-pair) {width:min(100%,24.5rem)}
+:root body .action-pair > button[data-action-color]:not(nav button) {
+  width:100%;
+  margin:0;
+  padding:.35rem;
+  gap:.3rem;
+  min-height:2.875rem;
+  font-size:.85rem;
 }
 button[data-action-color]::before {
   content:"";
@@ -1151,11 +1174,11 @@ button[data-action-color]::before {
 }
 @media (hover:hover) {
   :root body button[data-action-color]:enabled:hover {
-    background:color-mix(in srgb,var(--action-bg) 88%,black);
+    background:color-mix(in srgb,var(--action-bg) 94%,var(--action-fg));
   }
 }
 :root body button[data-action-color]:enabled:active {
-  background:color-mix(in srgb,var(--action-bg) 78%,black);
+  background:color-mix(in srgb,var(--action-bg) 90%,var(--action-fg));
 }
 button[data-action-color="add"] { --action-icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222.2%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M12%204v16M4%2012h16%22%2F%3E%3C%2Fsvg%3E"); }
 button[data-action-color="save"] { --action-icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222.2%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M4%2012l5%205L20%206%22%2F%3E%3C%2Fsvg%3E"); }
