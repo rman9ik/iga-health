@@ -1048,3 +1048,5 @@ p.dose-status.is-empty{color:#606979}
  p.dose-status.is-skipped{color:#ff8290}
  p.dose-status.is-empty{color:#b4bac5}
 }
+
+.lab-dates:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:8px}.lab-dates label,.lab-dates input{min-width:0;width:100%;box-sizing:border-box}.lab-period small{display:block;margin:.4rem 0}.lab-trends [hidden]{display:none!important}
