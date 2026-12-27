@@ -1019,3 +1019,7 @@ main form>h3{font-size:1rem;color:var(--accent);border-bottom:1px solid var(--li
 .iqos-card button.iq-bin:hover {background:#80899522}
 .iq-entry {display:flex;justify-content:space-between;flex-wrap:wrap;padding:.8rem 0;border-bottom:1px solid #80899566;font-variant-numeric:tabular-nums;align-items:center;gap:6px}
 .iq-entry button {margin-left:4px}
+
+.iq-nav {display:grid;grid-template-columns:48px 1fr 48px;align-items:center;text-align:center;font-size:.92rem}
+.iq-nav button {font-size:1.4rem;min-height:44px;padding:0}
+.iq-nav button:disabled,.iq-week button:disabled {opacity:.42}

@@ -2119,7 +2119,7 @@ function agendaCard(date){
   updateAgenda()
 }
 const iqAttempted=new Set()
-let iqSelected=null,iqPeriod="week"
+let iqMonday=null,iqSelected=null,iqPeriod="week"
 const iqMidnight=d=>Date.parse(d+"T00:00:00+05:00")
 const iqDate=t=>new Date(t+18000000).toISOString().slice(0,10)
 const iqTime=t=>new Date(t+18000000).toISOString().slice(11,19)
@@ -2250,26 +2250,46 @@ function iqosCard(full=false){
   }catch{}
   if(full)iqJournal(list)
   else {
-    el("h4","Стики за 7 дней",card)
+    const nav=el("div",undefined,card)
+    nav.className="iq-nav"
+    const prev=btn("‹",()=>draw(-7),nav)
+    prev.setAttribute("aria-label","Предыдущая неделя IQOS")
+    const range=el("strong","",nav)
+    range.setAttribute("aria-live","polite")
+    const next=btn("›",()=>draw(7),nav)
+    next.setAttribute("aria-label","Следующая неделя IQOS")
     const chart=el("div",undefined,card)
     chart.className="iq-week"
-    const mid=iqMidnight(today()),now=Date.now()
-    const days=Array.from({length:7},(_,i)=>{
-      const t=mid-(6-i)*86400000
-      return {key:iqDate(t),date:shortDate(iqDate(t)).slice(0,5),...iqStats(list,t,t+86400000,now)}
-    })
-    const peak=Math.max(1,...days.map(x=>x.count))
-    chart.setAttribute("aria-label","Количество сеансов IQOS за 7 дней")
-    for(const x of days){
-      const col=btn("",()=>go("iqos",x.key),chart)
-      if(x.key===today())col.setAttribute("aria-current","date")
-      col.setAttribute("aria-label","IQOS · "+x.date+" · Сеансов "+x.count+" · "+iqDuration(x.ms))
-      el("span",x.count,col)
-      const track=el("i",undefined,col)
-      el("b",undefined,track).style.height=100*x.count/peak+"%"
-      el("span",["Вс","Пн","Вт","Ср","Чт","Пт","Сб"][new Date(x.key).getUTCDay()],col)
-      el("span",x.date,col)
+    const reset=btn("Текущая неделя",()=>{iqMonday=null;draw(0)},card)
+    function draw(delta){
+      const current=calendarWeek(today())[0]
+      const monday=scheduleOffset(iqMonday||current,delta)
+      iqMonday=monday>=current?null:monday
+      const dates=calendarWeek(iqMonday||current)
+      next.disabled=!iqMonday
+      reset.hidden=!iqMonday
+      chart.replaceChildren()
+      const now=Date.now()
+      const days=dates.map(key=>{
+        const t=iqMidnight(key)
+        return {key,date:shortDate(key).slice(0,5),...iqStats(list,t,t+86400000,now)}
+      })
+      range.textContent=shortDate(dates[0]).slice(0,5)+" – "+shortDate(dates[6])+" · Стиков "+days.reduce((n,x)=>n+x.count,0)
+      const peak=Math.max(1,...days.map(x=>x.count))
+      chart.setAttribute("aria-label","Количество сеансов IQOS за 7 дней")
+      for(const x of days){
+        const col=btn("",()=>go("iqos",x.key),chart)
+        if(x.key===today())col.setAttribute("aria-current","date")
+        col.setAttribute("aria-label","IQOS · "+x.date+" · Сеансов "+x.count+" · "+iqDuration(x.ms))
+        col.disabled=x.key>today()
+        el("span",col.disabled?"–":x.count,col)
+        const track=el("i",undefined,col)
+        el("b",undefined,track).style.height=100*x.count/peak+"%"
+        el("span",["Вс","Пн","Вт","Ср","Чт","Пт","Сб"][new Date(x.key).getUTCDay()],col)
+        el("span",x.date,col)
+      }
     }
+    draw(0)
     el("small","Нажмите на день, чтобы посмотреть или добавить сеансы.",card)
   }
 }
@@ -2382,7 +2402,6 @@ function overview() {
     },
     card,
   ).className = "primary";
-  iqosCard()
   const summary=el("div")
   summary.className="day-summary"
   summary.append(card)
@@ -2396,6 +2415,7 @@ function overview() {
   }
   examReminders(date);
   wellnessCharts(date);
+  iqosCard()
 }
 const wellnessMetrics = [
   ["pulse", "♥", "Пульс", "уд/мин", "Пульс"],
