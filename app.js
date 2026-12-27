@@ -6982,17 +6982,17 @@ function guideComparison(r, guide) {
   if (!guide || !guide.slice(0,2).some(Number.isFinite)) return null;
   const [lo,hi,caption] = guide;
   const a = Number(r.Значение), b = Number(r["Верхняя граница"] || r.Значение);
-  const neutral = {label:"🔵 Только ориентир", color:"--accent", kind:"neutral",percent:null};
+  const neutral = {label:"⚪ Только ориентир", color:"--guide-neutral", kind:"neutral",percent:null};
   if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return neutral;
   // Historical guides store the comparison rule in the source caption.
   if (lo === null && /среднее/i.test(caption))
-    return {...neutral,label:"🔵 " + (b < hi ? "Ниже среднего" : a > hi ? "Выше среднего" : "На уровне среднего")};
+    return {...neutral,label:"⚪ " + (b < hi ? "Ниже среднего" : a > hi ? "Выше среднего" : "На уровне среднего")};
   const strict = /менее\s+\d/i.test(caption);
   if (lo === null && !strict) return neutral;
   const deviation = labDeviation(r,[lo,hi,strict]);
   if (deviation) return {
-    ...deviation,kind:"out",color:"--guide-out",
-    label:deviation.label.replace("🔵","🔴").replace("нормы","ориентира")
+    ...deviation,
+    label:deviation.label.replace("нормы","ориентира")
   };
   return {label:"🟢 В пределах · 0 %",color:"--lab-normal",kind:"inside",percent:0};
 }
@@ -7106,7 +7106,7 @@ function renderLabTrends() {
   subfilters.className = "guide-filters";
   subfilters.setAttribute("role","group");
   subfilters.setAttribute("aria-label","Сравнение со справочными значениями");
-  const guideButtons = [["inside","🟢 В пределах"],["out","🔴 Вне ориентира"],["neutral","🔵 Без оценки"]].map(([kind,title]) => {
+  const guideButtons = [["inside","🟢 В пределах"],["high","🔴 Выше ориентира"],["low","🔵 Ниже ориентира"],["both",deviations.both.label],["neutral","⚪ Без оценки"]].map(([kind,title]) => {
     const button = btn(title, () => {
       const filter = button.dataset.kind;
       guideMode = guideMode === filter ? "" : filter;
@@ -7162,7 +7162,7 @@ function renderLabTrends() {
       (start ? shortDate(start)+" — "+shortDate(end)+" · " : "")+"Показателей за период — "+visibleSeries.size;
     const words = [normalize(search.value)];
     const counts = new Map(tabs.map((t) => [t.name, 0]));
-    const totals = {inside:0,out:0,neutral:0,high:0,low:0,both:0};
+    const totals = {inside:0,neutral:0,high:0,low:0,both:0};
     select.replaceChildren();
     const groups = new Map();
     const ranked = [];
@@ -7221,12 +7221,12 @@ function renderLabTrends() {
     subfilters.hidden = !byDirection && mode !== "Со справочной нормой";
     if (!subfilters.hidden) {
       subfilters.setAttribute("aria-label",byDirection ? "Направление отклонения" : "Сравнение со справочными значениями");
-      for (const [index,entry] of guideButtons.entries()) {
-        const {button} = entry;
-        const kind = byDirection ? Object.keys(deviations)[index] : entry.kind;
-        const title = byDirection ? deviations[kind].label : entry.title;
+      for (const entry of guideButtons) {
+        const {button,kind} = entry;
+        const title = byDirection ? deviations[kind]?.label : entry.title;
         button.dataset.kind = kind;
-        button.hidden = kind === "both" && !totals.both && guideMode !== kind;
+        button.hidden = !title || (kind === "both" && !totals.both && guideMode !== kind);
+        if (button.hidden) continue;
         button.textContent = title+" · "+totals[kind];
         button.setAttribute("aria-pressed", String(guideMode === kind));
         button.disabled = !totals[kind] && guideMode !== kind;
