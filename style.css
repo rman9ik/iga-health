@@ -1023,3 +1023,8 @@ main form>h3{font-size:1rem;color:var(--accent);border-bottom:1px solid var(--li
 .iq-nav {display:grid;grid-template-columns:48px 1fr 48px;align-items:center;text-align:center;font-size:.92rem}
 .iq-nav button {font-size:1.4rem;min-height:44px;padding:0}
 .iq-nav button:disabled,.iq-week button:disabled {opacity:.42}
+
+.iq-week b,.iq-bin b {position:relative;overflow:hidden}
+.iq-over {position:absolute;inset:0 0 auto;width:100%;background:linear-gradient(to top,#ffb648,#fa583a 48%,#d61740)}
+.iq-bin .iq-over {inset:0 0 0 auto;background:linear-gradient(to right,#ffb648,#fa583a 48%,#d61740)}
+.iq-week button:has(.iq-over) span:first-child {color:#da324b}
