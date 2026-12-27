@@ -797,7 +797,7 @@ button.doc-list-button {
 }
 .lab-filters {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: 0.85fr 1fr 1.2fr 1.8fr 1fr;
   gap: 5px;
   margin: 10px 0;
 }
@@ -819,6 +819,9 @@ button.doc-list-button {
 @media (max-width: 560px) {
   .lab-filters {
     grid-template-columns: 1fr 1fr;
+  }
+  .lab-filters button:first-child {
+    grid-column: 1 / -1;
   }
 }
 .therapy-grid {

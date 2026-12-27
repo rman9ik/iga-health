@@ -7060,7 +7060,7 @@ function renderLabTrends() {
   const count = el("small", undefined, panel);
   count.setAttribute("aria-live", "polite");
   let mode = "Все";
-  const tabs = ["Все", "В норме", "Отклонения", "Без нормы"].map((name) => {
+  const tabs = ["Все", "В норме", "Отклонения", "Со справочной нормой", "Без нормы"].map((name) => {
     const button = btn(
       name,
       () => {
@@ -7106,7 +7106,9 @@ function renderLabTrends() {
         r["Показатель"] + (r["Единица"] ? " · " + r["Единица"] : "");
       const hay = normalize(title + " " + group);
       if (!words.every((w) => hay.includes(w))) continue;
-      const status = labStatus(r, refs.get(r));
+      const lab = labStatus(r, refs.get(r));
+      const status = lab === "Без нормы" && overlays.get(r)?.slice(0, 2).some(Number.isFinite)
+        ? "Со справочной нормой" : lab;
       counts.set("Все", counts.get("Все") + 1);
       counts.set(status, counts.get(status) + 1);
       if (mode !== "Все" && status !== mode) continue;
@@ -7124,7 +7126,7 @@ function renderLabTrends() {
     const empty = !select.options.length;
     count.textContent = empty
       ? (invalid ? "" : !visibleSeries.size ? "За этот период измерений нет. Выберите другие даты." : "Ничего не найдено. Измените запрос или фильтр.")
-      : "По последнему результату за период. Справочные ориентиры не влияют на фильтры.";
+      : "По последнему результату за период. Справочные значения служат для сравнения и не определяют отклонения.";
     for (const elem of [label, chart, summary, details, legend])
       elem.hidden = empty;
     if (empty) {
