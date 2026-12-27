@@ -782,7 +782,8 @@ async function start() {
 }
 function setActionColor(button) {
   const label = button.textContent.trim().replace(/^[+＋]\s*/, "");
-  const action = /^(Добавить|Сохранить)(?:\s|$)/i.test(label) ? "save"
+  const action = /^Добавить(?:\s|$)/i.test(label) ? "add"
+    : /^Сохранить(?:\s|$)/i.test(label) ? "save"
     : /^(Изменить|Редактировать)(?:\s|$)/i.test(label) ? "edit"
     : /^Удалить(?:\s|$)/i.test(label) ? "delete"
     : /^Отмена(?:\s|$)/i.test(label) ? "cancel" : "";
