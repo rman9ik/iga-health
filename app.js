@@ -6825,7 +6825,26 @@ function referenceFor(r, documents, catalog) {
     ? matches[0]
     : null;
 }
+function pointReference(r, documents, pointMap, fallback) {
+  if (r["Норма от"] || r["Норма до"]) return fallback;
+  const item = pointMap.get(keys.get(r));
+  if (!item) return fallback;
+  const [, series, date, source, lo, hi, strict, note, type, low, high] = item;
+  if (series !== labSeriesKey(r) || date !== r.Дата ||
+      !(source === r.phoneDigest || documents.some(d => keys.get(d) === source))) return fallback;
+  if (type === "numeric") {
+    if (![lo,hi].every(n => n === null || Number.isFinite(n)) ||
+        (lo === null && hi === null) || (lo !== null && hi !== null && lo >= hi)) return fallback;
+    if (fallback && (lo !== fallback[0] || hi !== fallback[1] || !!strict !== fallback[2])) return fallback;
+    return [lo,hi,strict === true,note,type];
+  }
+  if (fallback || low !== r.Значение || high !== (r["Верхняя граница"] || "")) return fallback;
+  if (type === "absence" && ["Отрицательно","Отсутствуют"].includes(note)) return [null,null,false,note,type];
+  return type === "note" ? [null,null,false,note,type] : fallback;
+}
 function labStatus(r, ref) {
+  if (ref?.[4] === "note") return "Без нормы";
+  if (ref?.[4] === "absence") return Number(r["Верхняя граница"] || r.Значение) > 0 ? "Отклонения" : "В норме";
   if (!ref) return "Без нормы";
   const [lo, hi, strict] = ref;
   return (lo !== null && Number(r["Значение"]) < lo) ||
@@ -6837,12 +6856,14 @@ function labStatus(r, ref) {
     : "В норме";
 }
 function referenceText(ref) {
+  if (ref?.[4] === "absence") return "Норма по бланку — " + ref[3].toLowerCase();
+  if (ref?.[4] === "note") return ref[3];
   if (!ref) return "Норма не указана";
   const [lo, hi, strict] = ref;
   return (
     "Норма " +
     (lo === null ? "" : "от " + labNumber.format(lo) + " ") +
-    (hi === null ? "" : (strict ? "< " : "до ") + labNumber.format(hi))
+    (hi === null ? "" : (strict ? "< " : "до ") + labNumber.format(hi)) + (ref[3] ? " · " + ref[3] : "")
   );
 }
 const labFields = [
@@ -6993,9 +7014,13 @@ function renderLabTrends() {
     el("p", "Нет числовых результатов для графика.", panel);
     return;
   }
-  const catalog = new Map();
+  const catalog = new Map(), pointMap = new Map();
   for (const pack of availableLabRows("labReference")) {
     try {
+      for (const row of JSON.parse(pack.pointRefs || "[]")) {
+        if (!Array.isArray(row) || row.length !== 11 || typeof row[3] !== "string" || !row[3] || typeof row[7] !== "string") continue;
+        pointMap.set(row[0],pointMap.has(row[0]) ? null : row);
+      }
       for (const [doc, key, date, lo, hi, strict] of JSON.parse(pack.ranges)) {
         if (
           [lo, hi].every((v) => v === null || Number.isFinite(v)) &&
@@ -7015,8 +7040,10 @@ function renderLabTrends() {
   const refs = new Map();
   for (const entries of series.values()) {
     entries.sort((a, b) => a["Дата"].localeCompare(b["Дата"]));
-    for (const r of entries)
-      refs.set(r, referenceFor(r, docsByPoint.get(keys.get(r)) || [], catalog));
+    for (const r of entries) {
+      const linked = docsByPoint.get(keys.get(r)) || [];
+      refs.set(r, pointReference(r, linked, pointMap, referenceFor(r, linked, catalog)));
+    }
   }
   const search = field(panel, "Поиск показателя", "search");
   search.placeholder = "Название, группа или единица";
@@ -7157,9 +7184,9 @@ function renderLabTrends() {
       ["Показатель", "Группа", "Единица"].map((name) => [name, lastRecord[name]]),
     );
     if (!latest) return;
-    legend.textContent = points.some((p) => refs.get(p))
+    legend.textContent = points.some(p => refs.get(p)?.slice(0,2).some(Number.isFinite))
       ? "┄┄ Границы нормы по датам · оранжевые точки вне нормы"
-      : "Нет границ нормы. Введите их через «Изменить результат».";
+      : points.some(p => refs.get(p)?.[4] === "absence") ? "Текстовая норма из бланка · оранжевые точки вне нормы" : "Числовая граница не установлена.";
     positions = drawLabTrends(chart, points, refs);
     show(latest);
     list.replaceChildren();
@@ -7244,7 +7271,7 @@ function drawLabTrends(canvas, records, refs) {
   ctx.lineWidth = 2.5;
   records.forEach((r, i) => {
     const ref = refs.get(r);
-    if (!ref) return;
+    if (!ref || (ref[0] === null && ref[1] === null)) return;
     const [lo, hi] = ref,
       x = positions[i];
     const left = i ? (positions[i - 1] + x) / 2 : 76,
