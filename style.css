@@ -1004,15 +1004,18 @@ main form>h3{font-size:1rem;color:var(--accent);border-bottom:1px solid var(--li
 
 .iqos-card button { margin:3px }
 .iqos-card button[aria-pressed=true] { background:#435ec2;color:white }
-.iqos-card .iq-bars { display:flex;height:128px;align-items:stretch;gap:2px;margin-top:1rem }
-.iqos-card .iq-bars button { display:flex;align-items:flex-end;flex:1;min-width:0;padding:0;border:0;margin:0;background:#8194b51c;border-radius:4px }
-.iq-bars button:hover,.iq-bars button:focus { outline:2px solid #8093eb }
-.iq-bars i { flex:1;background:#738cff;border-radius:3px 3px 0 0 }
-.iq-bars i+i { background:#21b9a4 }
-.iq-entry { display:flex;justify-content:space-between;flex-wrap:wrap;padding:.8rem 0;border-bottom:1px solid #80899566;font-variant-numeric:tabular-nums }
 
-.iqos-card .iq-week {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;margin-top:12px}
-.iqos-card .iq-week button {display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;min-width:0;padding:4px 0;margin:0;font-size:clamp(10px,3vw,13px);background:transparent;border:0}
-.iq-week i {width:55%;border-radius:5px;background:linear-gradient(#39b6be,#6475db)}
-.iq-entry {align-items:center;gap:6px}
+.iqos-card .iq-week {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px}
+.iqos-card .iq-week button {display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0;padding:6px 0;margin:0;font-size:clamp(10px,3vw,13px);background:transparent;color:inherit;border:0}
+.iq-week span:first-child {font-weight:750;font-size:1rem}
+.iq-week i {display:flex;align-items:flex-end;height:74px;width:60%;background:#818db423;border-radius:6px}
+.iq-week b,.iq-bin b {display:block;width:100%;height:100%;border-radius:6px;background:linear-gradient(#5badeb,#5962ce)}
+.iq-week [aria-current=date] b {background:linear-gradient(#35c9ac,#078278)}
+.iqos-card .iq-week button[aria-current=date],.iqos-card .iq-week button:hover,.iq-bin:hover {background:#3eb69a20}
+.iqos-card .iq-bars {max-height:330px;overflow:auto}
+.iqos-card .iq-bin {display:grid;grid-template-columns:4.3em 1fr 2em 5.1em;gap:5px;align-items:center;width:100%;padding:6px 2px;margin:0;min-height:44px;font-size:.86rem;color:inherit;border:0;border-bottom:1px solid #80899544;background:transparent;text-align:right}
+.iq-bin span:first-child {text-align:left}
+.iq-bin i {background:#818db423;border-radius:6px;height:11px}
+.iqos-card button.iq-bin:hover {background:#80899522}
+.iq-entry {display:flex;justify-content:space-between;flex-wrap:wrap;padding:.8rem 0;border-bottom:1px solid #80899566;font-variant-numeric:tabular-nums;align-items:center;gap:6px}
 .iq-entry button {margin-left:4px}

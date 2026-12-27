@@ -875,6 +875,7 @@ function go(screen,view) {
     return;
   if(screen==="lab")labView=cardTarget?"plan":view||"trends"
   if(screen==="med")scheduleView=view||"all"
+  iqSelected=screen==="iqos"&&typeof view==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(view)?view:null
   tab = screen;
   page = 0;
   render();
@@ -2118,7 +2119,7 @@ function agendaCard(date){
   updateAgenda()
 }
 const iqAttempted=new Set()
-let iqPeriod="week"
+let iqSelected=null,iqPeriod="week"
 const iqMidnight=d=>Date.parse(d+"T00:00:00+05:00")
 const iqDate=t=>new Date(t+18000000).toISOString().slice(0,10)
 const iqTime=t=>new Date(t+18000000).toISOString().slice(11,19)
@@ -2150,7 +2151,7 @@ function iqStats(list,from,to,now){
 function iqManual(entry=null){
   const dialog=labDialog(entry?"Изменить сеанс":"Добавить пропущенный сеанс")
   const form=el("form",undefined,dialog)
-  const date=field(form,"Дата сеанса","date",entry?.Дата||today(),true)
+  const date=field(form,"Дата сеанса","date",entry?.Дата||iqSelected||today(),true)
   date.max=today()
   const time=field(form,"Начало · Алматы","time","",true)
   time.step=1
@@ -2179,6 +2180,7 @@ function iqManual(entry=null){
     if(!Number.isFinite(end)||end<=start||end>Date.now())return error.textContent="Укажите ненулевую длительность. Сеанс должен уже закончиться."
     if(iqRows().some(r=>r!==entry&&!r.summary&&(start===r.start||start<(r.end??Infinity)&&end>r.start)))return error.textContent="Это время уже занято другим сеансом."
     dialog.close();dirty=false
+    if(iqSelected)iqSelected=date.value
     commit(()=>{
       if(entry)Object.assign(entry,{Дата:iqDate(start),Время:iqTime(start),start,end,estimated:approx.checked})
       else {iqAdd(start,end);data.lab.at(-1).estimated=approx.checked}
@@ -2187,6 +2189,18 @@ function iqManual(entry=null){
 }
 function iqosCard(full=false){
   if(doctor||!db?.owner)return
+  if(full&&iqSelected){
+    const rowsForDay=iqRows().filter(r=>r.Дата===iqSelected)
+    const count=rowsForDay.reduce((n,r)=>n+(r.summary?r.count:1),0)
+    const duration=rowsForDay.reduce((n,r)=>n+(r.summary?r.ms:Math.max(0,(r.end??Date.now())-r.start)),0)
+    btn("‹ Сегодня",()=>go("today"))
+    btn("Весь журнал",()=>go("iqos"))
+    el("h3","Сеансы за "+shortDate(iqSelected))
+    el("p","Стиков "+count+" · Время "+iqDuration(duration))
+    btn("Добавить сеанс",()=>iqManual()).className="primary"
+    iqEntries(rowsForDay)
+    return
+  }
   const list=iqRows(),running=list.find(r=>r.end==null)
   const last=Math.max(0,...list.map(r=>r.summary?r.last||0:r.end||0))
   const card=el("section")
@@ -2235,23 +2249,28 @@ function iqosCard(full=false){
     }
   }catch{}
   if(full)iqJournal(list)
-  else if(list.length){
+  else {
+    el("h4","Стики за 7 дней",card)
     const chart=el("div",undefined,card)
     chart.className="iq-week"
     const mid=iqMidnight(today()),now=Date.now()
     const days=Array.from({length:7},(_,i)=>{
       const t=mid-(6-i)*86400000
-      return {date:shortDate(iqDate(t)).slice(0,5),...iqStats(list,t,t+86400000,now)}
+      return {key:iqDate(t),date:shortDate(iqDate(t)).slice(0,5),...iqStats(list,t,t+86400000,now)}
     })
     const peak=Math.max(1,...days.map(x=>x.count))
     chart.setAttribute("aria-label","Количество сеансов IQOS за 7 дней")
     for(const x of days){
-      const col=btn("",()=>{iqPeriod="week";go("iqos")},chart)
+      const col=btn("",()=>go("iqos",x.key),chart)
+      if(x.key===today())col.setAttribute("aria-current","date")
       col.setAttribute("aria-label","IQOS · "+x.date+" · Сеансов "+x.count+" · "+iqDuration(x.ms))
       el("span",x.count,col)
-      el("i",undefined,col).style.height=42*x.count/peak+"px"
+      const track=el("i",undefined,col)
+      el("b",undefined,track).style.height=100*x.count/peak+"%"
+      el("span",["Вс","Пн","Вт","Ср","Чт","Пт","Сб"][new Date(x.key).getUTCDay()],col)
       el("span",x.date,col)
     }
+    el("small","Нажмите на день, чтобы посмотреть или добавить сеансы.",card)
   }
 }
 function iqJournal(list){
@@ -2281,30 +2300,29 @@ function iqJournal(list){
     for(let i=0;i<n&&edge(i)<=now;i++){
       const t=edge(i),d=iqDate(t)
       const label=iqPeriod==="day"?iqTime(t).slice(0,5):iqPeriod==="year"?d.slice(5,7)+"."+d.slice(0,4):shortDate(d).slice(0,5)
-      bins.push({label,...iqStats(split,t,edge(i+1),now)})
+      bins.push({key:d,label,...iqStats(split,t,edge(i+1),now)})
     }
-    const maxC=Math.max(1,...bins.map(x=>x.count)),maxT=Math.max(1,...bins.map(x=>x.ms))
-    el("small","Синим — число сеансов, бирюзовым — время курения",plot)
+    const peak=Math.max(1,...bins.map(x=>x.count))
+    el("small","Период · Стики · Время курения",plot)
     const bars=el("div",undefined,plot)
     bars.className="iq-bars"
-    for(const x of bins){
-      const col=btn("",()=>{detail.textContent=describe(x)},bars)
-      col.setAttribute("aria-label",describe(x))
-      col.title=describe(x)
-      col.onfocus=col.onmouseenter=()=>{detail.textContent=describe(x)}
-      el("i",undefined,col).style.height=100*x.count/maxC+"%"
-      el("i",undefined,col).style.height=100*x.ms/maxT+"%"
+    for(const x of bins.slice().reverse()){
+      const daily=iqPeriod==="week"||iqPeriod==="month"
+      const row=daily?btn("",()=>go("iqos",x.key),bars):el("div",undefined,bars)
+      row.className="iq-bin"
+      el("span",x.label,row)
+      const track=el("i",undefined,row)
+      el("b",undefined,track).style.width=100*x.count/peak+"%"
+      el("strong",x.count,row)
+      el("span",iqDuration(x.ms),row)
     }
-    function describe(x){return x.label+" · Сеансов "+x.count+" · "+iqDuration(x.ms)}
-    const axis=el("div",undefined,plot)
-    axis.style.display="flex";axis.style.justifyContent="space-between"
-    el("small",bins[0].label,axis)
-    if(bins.length>1)el("small",bins.at(-1).label,axis)
-    const detail=el("p",describe(bins.filter(x=>x.count||x.ms).at(-1)||bins.at(-1)),plot)
     if(split!==list&&list.some(r=>r.summary&&r.Дата===date&&r.count))el("small","Прежний итог учтён за день без разбивки по часам.",plot)
   }
   draw()
   el("h3","Все сеансы")
+  iqEntries(list)
+}
+function iqEntries(list){
   if(list.some(r=>r.estimated))el("small","≈ — примерная длительность. Итоги включают эти оценки.")
   if(!list.length)el("p","Сеансов пока нет.")
   for(const r of list){
