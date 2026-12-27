@@ -505,6 +505,7 @@ setInterval(() => {
 }, 45000);
 let epoch = 0;
 function lock() {
+  savedScreens.clear();
   updateAgenda=null
   document.querySelector("#live-warning")?.remove();
   resetFiles();
@@ -965,7 +966,8 @@ const parents = {
   therapy: "med",
 };
 let labView="trends",scheduleView="all"
-function go(screen,view) {
+const savedScreens=new Map();
+function go(screen,view,returning=false) {
   if (
     doctor &&
     [
@@ -982,11 +984,23 @@ function go(screen,view) {
     ].includes(screen)
   )
     return;
+  if(db && !doctor && tab!==screen && !dirty && main.querySelector(".screen-title"))
+    savedScreens.set(tab,currentPullView(scrollY));
+  const prior=returning && !doctor && !cardTarget && screen!==tab && savedScreens.get(screen);
   if(screen==="lab")labView=cardTarget?"plan":view||"trends"
   if(screen==="med")scheduleView=view||"all"
   iqSelected=screen==="iqos"&&typeof view==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(view)?view:null
   tab = screen;
   page = 0;
+  if(prior && prior.owner===db?.owner){
+    restoring=prior;
+    page=prior.page;
+    if(tab==="lab")labView=prior.labView;
+    if(tab==="med")({day,scheduleView}=prior);
+    if(tab==="today")({wellnessPeriod,wellnessDetails}=prior);
+    if(tab==="today"||tab==="iqos")({iqMonday,iqSelected,iqPeriod}=prior);
+    if(tab==="photo")({missingOnly,fileFilter,fileQuery,oldestFirst}=prior);
+  }
   render();
   focusScreen();
 }
@@ -1008,7 +1022,7 @@ function cards(items) {
   const grid = el("div");
   grid.className = "card-grid";
   for (const [screen, caption] of items) {
-    const button = btn(screens[screen], () => go(screen), grid);
+    const button = btn(screens[screen], () => go(screen,undefined,true), grid);
     button.setAttribute("aria-label", screens[screen]);
     button.className = "link-card";
     button.dataset.destination = screen;
@@ -3049,6 +3063,10 @@ async function shareRPC(args, owner, live = false) {
       signal: AbortSignal.timeout(60000),
     },
   );
+  if(!response.ok && live==="guest_manage"){
+    const code=(await response.json().catch(()=>null))?.code;
+    throw Object.assign(new Error("Guest RPC"),{rpcCode:/^[A-Z0-9]{5}$/.test(code)?code:String(response.status)});
+  }
   check(response.ok && (!owner || db === owner));
   return response.json();
 }
@@ -4665,6 +4683,7 @@ function guestPage() {
   async function load() {
     try {
       const account = await guestManage(owner, "get");
+      if(account!==null)check(typeof account?.active==="boolean" && !!account.token);
       if (!box.isConnected) return;
       box.replaceChildren();
       status.textContent = "";
@@ -4705,7 +4724,7 @@ function guestPage() {
           btn(
             "Закрыть гостевой доступ",
             () =>
-              run(() => guestManage(owner, "off", { token: account.token })),
+              revoke("off",account.token),
             box,
           );
         } else
@@ -4788,15 +4807,41 @@ function guestPage() {
                 "Закрыть доступ и удалить учётную запись guest? Сам дневник сохранится.",
               )
             )
-              run(() => guestManage(owner, "remove", { token: account.token }));
+              revoke("remove",account.token);
           },
           box,
         );
+      return account;
     } catch {
       status.textContent = "Не удалось проверить гостевой доступ.";
       box.replaceChildren();
       btn("Повторить", load, box);
     }
+  }
+  async function revoke(action,token){
+    if(box.inert)return;
+    box.inert=true;
+    dirty=true;
+    status.textContent="Проверяю состояние доступа…";
+    let failure;
+    try{
+      const before=await guestManage(owner,"get");
+      if(before?.token===token && (action==="remove"||before.active)){
+        try{await guestManage(owner,action,{token,epoch:before.epoch})}
+        catch(error){failure=error}
+      }
+      if(!box.isConnected)return;
+      const after=await load();
+      if(status.textContent)return;
+      if(after===null)status.textContent="Учётная запись guest удалена.";
+      else if(after.token!==token)status.textContent="Учётная запись изменилась. Проверьте её ещё раз.";
+      else if(!after.active && action==="off")status.textContent="Гостевой доступ закрыт.";
+      else status.textContent=(after.active?"Доступ остаётся открытым.":"Доступ закрыт, но учётная запись осталась.")+
+        (failure?.rpcCode?" Код сервера "+failure.rpcCode+".":"")+" Повторите попытку.";
+    }catch{
+      status.textContent="Состояние доступа не подтверждено. Проверьте подключение и повторите проверку.";
+      btn("Проверить доступ",load,box);
+    }finally{box.inert=false;dirty=false}
   }
   async function run(fn, success = "") {
     box.inert = true;
@@ -4981,7 +5026,7 @@ function render() {
   nav.replaceChildren();
   Object.entries(tabs).forEach(([k, v]) => {
     if (doctor && k === "settings") return;
-    const b = btn(v, () => go(k), nav);
+    const b = btn(v, () => go(k,undefined,true), nav);
     b.dataset.screen = k;
     if (k === (parents[tab] ?? tab)) {
       b.className = "active";
@@ -4989,7 +5034,7 @@ function render() {
     }
   });
   if (parents[tab])
-    btn("‹ " + screens[parents[tab]], () => go(parents[tab])).className =
+    btn("‹ " + screens[parents[tab]], () => go(parents[tab],undefined,true)).className =
       "back";
   const heading = el("h2", screens[tab]);
   heading.className = "screen-title";
