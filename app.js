@@ -114,6 +114,7 @@ async function documentResult(route){
 function openReminder(){
   if(!pendingReminder||doctor||local||expired||!db||!data||busy||dirty||document.querySelector("dialog[open]"))return
   const route=pendingReminder
+  if(route==="iqos"){pendingReminder=null;go("iqos");return}
   if(route==="demo-med"||route==="demo-monitor"){
     pendingReminder=null
     quickReminder(route.slice(5),today(),"00:00",true)
@@ -2203,11 +2204,34 @@ function iqComparison(list,dates,date,now){
     label+" · "+avg(previous)+" в день. "+(!diff?"Без изменений":(diff>0?"Больше":"Меньше")+" на "+avg(Math.abs(diff))+" в день")
   return {mean,comparison}
 }
+function iqLimit(){
+  const value=data.lab.find(r=>keys.get(r)==="lab:iqLimit")?.limit
+  return Number.isInteger(value)&&value>=1&&value<=99?value:8
+}
+function iqSettings(){
+  const section=el("details")
+  el("summary","IQOS · Дневной лимит",section)
+  const row=data.lab.find(r=>keys.get(r)==="lab:iqLimit")
+  const input=field(section,"Стиков в день","number",String(iqLimit()),true)
+  input.min=1;input.max=99;input.step=1
+  const enabled=field(section,"Уведомлять при достижении лимита","checkbox")
+  enabled.checked=row?.notify!==false
+  el("small",local?"Для уведомлений нужен облачный профиль.":"Один раз в день после синхронизации на устройствах с включёнными уведомлениями. День считается по Алматы.",section)
+  btn("Сохранить лимит",()=>{
+    if(!input.reportValidity()||busy||doctor)return
+    const value={iqConfig:true,Дата:today(),limit:Number(input.value),notify:enabled.checked}
+    commit(()=>{
+      if(row)Object.assign(row,value)
+      else {data.lab.push(value);keys.set(value,"lab:iqLimit")}
+    })
+  },section).className="primary"
+}
 function iqPaint(bar,count,horizontal=false){
-  if(count<=8)return
+  const limit=iqLimit()
+  if(count<=limit)return
   const over=el("em",undefined,bar)
   over.className="iq-over"
-  over.style[horizontal?"width":"height"]=100*(count-8)/count+"%"
+  over.style[horizontal?"width":"height"]=100*(count-limit)/count+"%"
 }
 function iqosCard(full=false){
   if(doctor||!db?.owner)return
@@ -2242,13 +2266,10 @@ function iqosCard(full=false){
     const now=Date.now(),from=iqMidnight(today())
     const stats=iqStats(list,from,from+86400000,now)
     elapsed.textContent=running?"Сеанс · "+iqDuration(now-running.start):last?"С последнего сеанса · "+iqDuration(now-last):"Сеанс не начат"
-    total.textContent="Сегодня · "+iqDuration(stats.ms)+" · Сеансов "+stats.count
+    total.textContent="Сегодня · "+iqDuration(stats.ms)+" · Сеансов "+stats.count+" из "+iqLimit()
   }
   tick()
-  const timer=setInterval(()=>{
-    if(!card.isConnected)clearInterval(timer)
-    else if(!document.hidden)tick()
-  },1000)
+  btn("Обновить",()=>{if(!busy&&!dirty)render()},card)
   try{
     const oldKey="iga-iqos-v1:"+db.owner
     const old=JSON.parse(localStorage.getItem(oldKey)||"null")
@@ -2302,7 +2323,7 @@ function iqosCard(full=false){
       const info=iqComparison(list,dates,today(),now)
       mean.textContent=info.mean
       comparison.textContent=info.comparison
-      const peak=Math.max(8,...days.map(x=>x.count))
+      const peak=Math.max(1,...days.map(x=>x.count))
       chart.setAttribute("aria-label","Количество сеансов IQOS за 7 дней")
       for(const x of days){
         const col=btn("",()=>go("iqos",x.key),chart)
@@ -2319,7 +2340,7 @@ function iqosCard(full=false){
       }
     }
     draw(0)
-    el("small","Красный участок — стики сверх 8 за день. Нажмите на день для просмотра сеансов.",card)
+    el("small","Красный участок — сверх лимита ("+iqLimit()+" в день). Нажмите на день для просмотра сеансов.",card)
   }
 }
 function iqJournal(list){
@@ -4809,6 +4830,7 @@ function pushPanel(){
 function settings() {
   const online=!local&&!expired&&auth
   el("h3","Мой дневник")
+  if(!doctor)iqSettings()
   cards([
     ["profile", "Личные данные и смена пароля"],
     ...(online?[["reminders","Настроить напоминания на этом устройстве"]]:[]),
@@ -5797,7 +5819,7 @@ function records(key, fields) {
       ({ x }) =>
         !(
           key === "lab" &&
-          (x.iqos === true || x.dailyRoutine === true || x.labMeasure === true || x.labObservation === true ||
+          (x.iqConfig === true || x.iqos === true || x.dailyRoutine === true || x.labMeasure === true || x.labObservation === true ||
             x.labReference === true ||
             x.reportIndex === true ||
             x.therapySource === true ||

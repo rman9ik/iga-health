@@ -1,4 +1,4 @@
-const CACHE = "iga-shell-v2-rc7-iqos68";
+const CACHE = "iga-shell-v2-rc7-iqos69";
 const unreadCache="iga-unread-v1"
 let badgeTask=Promise.resolve()
 function badge(action,id){
@@ -20,10 +20,11 @@ self.addEventListener("message",e=>{
 self.addEventListener("push",event=>{
  let d={}
  try{d=event.data.json()}catch{}
- const route=/^(?:(med|monitor|routine)@\d{4}-\d\d-\d\d@\d\d:\d\d|(stock|exam)@[\w-]{1,128}|(done|partial|duplicate|linked|review)@[a-f0-9]{64}@(pdf|jpg|png)@\d+)$/.test(d?.kind)?d.kind:""
+ const route=/^(?:iqos|(med|monitor|routine)@\d{4}-\d\d-\d\d@\d\d:\d\d|(stock|exam)@[\w-]{1,128}|(done|partial|duplicate|linked|review)@[a-f0-9]{64}@(pdf|jpg|png)@\d+)$/.test(d?.kind)?d.kind:""
  if(route)d.kind=route.split("@")[0]
  const body=d.kind==="test"?"Проверка пройдена. Уведомления работают.":[d.kind==="med"?"Проверьте расписание и отметки приёма.":"",d.exam?"Скоро обследование. Откройте план.":""].filter(Boolean).join(" ")
  const messages=new Map([
+  ["iqos","Дневной лимит стиков достигнут. Откройте журнал IQOS."],
   ["exam","Скоро обследование. Откройте пункт плана."],
   ["monitor","Пора внести недостающие измерения за сегодня."],
   ["bedtime","Время сна."],
