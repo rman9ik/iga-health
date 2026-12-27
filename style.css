@@ -1036,3 +1036,6 @@ main form>h3{font-size:1rem;color:var(--accent);border-bottom:1px solid var(--li
 .plan-kind,.exam-overlap{display:block;margin:.5rem 0;font-weight:600}
 .exam-question{border-left:3px solid #da9434;padding:.45rem .7rem;background:#da943415}
 .exam-plan article button{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+#update {background:#c51d32;color:#fff;border:1px solid #e74654;font-weight:700}
+#update:hover,#update:active {background:#a51024}
+#update:focus-visible {outline:3px solid #ff6375;outline-offset:3px}
