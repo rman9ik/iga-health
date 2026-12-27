@@ -1,4 +1,4 @@
-const CACHE = "iga-shell-v2-rc7-field-colors87";
+const CACHE = "iga-shell-v2-rc7-action-colors88";
 const unreadCache="iga-unread-v1"
 let badgeTask=Promise.resolve()
 function badge(action,id){

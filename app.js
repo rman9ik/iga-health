@@ -780,9 +780,25 @@ async function start() {
     login();
   }
 }
+function setActionColor(button) {
+  const label = button.textContent.trim().replace(/^[+＋]\s*/, "");
+  const action = /^(Добавить|Сохранить)(?:\s|$)/i.test(label) ? "save"
+    : /^(Изменить|Редактировать)(?:\s|$)/i.test(label) ? "edit"
+    : /^Удалить(?:\s|$)/i.test(label) ? "delete"
+    : /^Отмена(?:\s|$)/i.test(label) ? "cancel" : "";
+  if (action) button.dataset.actionColor = action;
+  else delete button.dataset.actionColor;
+}
+const buttonLabels = new MutationObserver(changes => {
+  for (const change of changes) setActionColor(change.target);
+});
 function el(tag, text, parent = main) {
   let n = document.createElement(tag);
   if (text !== undefined) n.textContent = text;
+  if (tag === "button") {
+    setActionColor(n);
+    buttonLabels.observe(n,{childList:true});
+  }
   parent.append(n);
   return n;
 }

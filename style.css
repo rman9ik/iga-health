@@ -1111,3 +1111,22 @@ p.dose-status.is-empty{color:#606979}
 }
 
 .lab-dates:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:8px}.lab-dates label,.lab-dates input{min-width:0;width:100%;box-sizing:border-box}.lab-period small{display:block;margin:.4rem 0}.lab-trends [hidden]{display:none!important}
+
+/* Shared action colors, including buttons inside dialogs. */
+button[data-action-color="save"] { --action-bg:#137545; }
+button[data-action-color="edit"] { --action-bg:#215fc4; }
+button[data-action-color="delete"] { --action-bg:#bb263d; }
+button[data-action-color="cancel"] { --action-bg:#576377; }
+:root body button[data-action-color]:not(nav button) {
+  background:var(--action-bg);
+  border-color:var(--action-bg);
+  color:#fff;
+}
+@media (hover:hover) {
+  :root body button[data-action-color]:enabled:hover {
+    background:color-mix(in srgb,var(--action-bg) 88%,black);
+  }
+}
+:root body button[data-action-color]:enabled:active {
+  background:color-mix(in srgb,var(--action-bg) 78%,black);
+}
