@@ -6176,7 +6176,7 @@ function examActions(parent, row, generated = false) {
         if (generated) data.lab.push(row);
         if (done) {
           row["Последняя сдача"] = date.value;
-          row.planChecked="";
+          row.planChecked="";row.planAuto="";
           row.examDates = [row.examDates, date.value]
             .filter(Boolean)
             .join("\n");
@@ -6326,14 +6326,25 @@ function examInfo(item,p,planned,docs,points){
   if(!tests.length||examType(p)==="Консультации"||examType(p)==="Госпитализация")return;
   const hits=examEvidence(p,points,docs);
   const history=examEvidence({...p,planFrom:"1900-01-01","Последняя сдача":""},points,docs);
+  let auto={};
+  try{auto=JSON.parse(p.planAuto||"{}")||{}}catch{}
   const manual=new Map((p.planChecked||"").split("\n").filter(Boolean).map(row=>[row.slice(11),row.slice(0,10)]));
-  for(const t of tests)if(manual.has(t))hits.set(t,{Дата:manual.get(t),manual:true});
+  for(const t of tests){
+    if(manual.has(t))hits.set(t,{Дата:manual.get(t),manual:true});
+    if(typeof auto[t]==="string"&&/^\d{4}-\d\d-\d\d$/.test(auto[t]))hits.set(t,{...(hits.get(t)?.Дата===auto[t]?hits.get(t):{}),Дата:auto[t],auto:true,manual:false});
+  }
+  if(p.autoFinished&&p.autoFinished===p["Последняя сдача"]){
+    const info=el("details",undefined,item);
+    el("summary","Зачтено с iPhone · "+shortDate(p.autoFinished),info);
+    try{for(const [name,date] of Object.entries(JSON.parse(p.lastAutoTests)))el("p",name+" · "+shortDate(date),info)}catch{}
+    if(!p.Срок)return;
+  }
   const box=el("details",undefined,item);
   el("summary", "Результаты · "+hits.size+" из "+tests.length,box);
-  el("small","Совпадения по названию за текущий цикл. Сверьте даты и состав перед отметкой выполнения.",box);
+  el("small","Метка «авто» означает, что сервер засчитал результат с iPhone. Остальные совпадения проверьте по бланку.",box);
   for(const t of tests){
     const hit=hits.get(t),prior=history.get(t);
-    el("p",(hit?"✓ ":"○ ")+t+(hit?" · "+shortDate(hit.Дата):prior?" · ранее "+shortDate(prior.Дата):" · нет совпадения"),box);
+    el("p",(hit?"✓ ":"○ ")+t+(hit?" · "+shortDate(hit.Дата)+(hit.auto?" · авто":hit.manual?" · вручную":" · сверить"):prior?" · ранее "+shortDate(prior.Дата):" · нет совпадения"),box);
     if(!doctor&&data.lab.includes(p)&&(!hit||hit.manual)){
       btn(hit?"Снять отметку · "+t:"Отметить · "+t,()=>{
         const dialog=labDialog(t);
@@ -6479,7 +6490,9 @@ function editLabPlan(previous) {
     );
     if (!values["Анализы"]) return;
     Object.assign(values,options());
+    if(previous&&(previous["Последняя сдача"]!==values["Последняя сдача"]||previous.planTests!==values.planTests||previous.planFrom!==values.planFrom))values.planAuto="";
     if(previous&&previous["Последняя сдача"]!==values["Последняя сдача"])values.planChecked="";
+    if(!previous||previous.Периодичность!==values.Периодичность) values.repeatRule=repeatRule(values);
     if(values["Последняя сдача"]&&!values.Срок&&(!previous||previous["Последняя сдача"]!==values["Последняя сдача"]||previous.Периодичность!==values.Периодичность))values.Срок=nextExam(values["Последняя сдача"],repeatRule(values));
     commit(() =>
       previous
