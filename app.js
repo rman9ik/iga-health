@@ -781,13 +781,59 @@ async function start() {
   }
 }
 const shortActions = {add:"Добавить", edit:"Изменить", delete:"Удалить", save:"Сохранить"};
+const compactLabels = new Map(Object.entries({
+  "Приём лекарства":"Лекарство","Открыть доступ и показать QR-код":"Открыть доступ по QR",
+  "Обновить данные и срок":"Обновить доступ",
+  "К заявке в помощнике":"К заявке","Вернуться к сохранённым записям":"К записям",
+  "Копировать Authorization":"Копировать заголовок","Создать или заменить ключ":"Создать / сменить ключ",
+  "Текст проверен · отправить":"Проверил · отправить","Подтвердить запись":"Подтвердить",
+  "Скрыть из активных":"Скрыть","Отправить на обработку":"Обработать",
+  "Перейти к проверке текста для облака":"Проверить текст","Начать обработку":"Обработать",
+  "Открыть расписание":"Расписание","Внести показатели":"Показатели",
+  "Перенести на выбранное время":"Перенести","Текущая неделя":"Эта неделя",
+  "Загрузить документ":"Загрузить","Открыть документы":"Документы",
+  "Создать постоянную ссылку":"Постоянная ссылка","Копировать постоянную ссылку":"Копировать ссылку",
+  "Поделиться постоянной ссылкой":"Поделиться ссылкой","Создать ссылку на 24 часа":"Ссылка на 24 ч",
+  "Прикрепить документ":"Прикрепить","Выбрать записи и документы":"Выбрать источники",
+  "Скопировать адрес входа":"Копировать адрес","Закрыть гостевой доступ":"Закрыть гостю",
+  "Открыть гостевой доступ":"Открыть гостю","Выйти из гостевого режима":"Выйти из guest",
+  "Отметить все прочитанными":"Прочитать все","Проверить два быстрых уведомления":"Тест уведомлений",
+  "Убрать из расписания":"Убрать событие","К сегодняшней дате":"Сегодня",
+  "Настроить по назначению врача":"Настроить приём","Открыть сводку пациента":"Сводка пациента",
+  "Внести измерения":"Измерения","Загрузить фото или PDF":"Фото или PDF",
+  "Загрузить PDF или фото":"PDF или фото","Выбрать из документов":"Из документов",
+  "Источник результата":"Источник","Резервная копия JSON":"Копия JSON",
+  "Копия профиля, ДМС и входящих":"Профиль, ДМС, входящие","Копия для возврата к 1.0":"Копия для v1.0",
+  "Подтвердить объединение":"Объединить","Очистить локальный профиль":"Очистить локально",
+  "Доступна новая версия · Обновить":"Обновить приложение","Показать новые данные":"Новые данные",
+  "Синхронизировать":"Синхронизация","Открыть локально":"Локальный вход",
+  "Снять отметку":"Снять","‹ К предыдущему графику":"К графику"
+}));
+const toolIcons = [
+  [/^(Скачать|Копия|Резервная|Оригинал)|CSV для Excel/,"download"],
+  [/^(Загрузить|Прикрепить)/,"upload"], [/^(Скопировать|Копировать)/,"copy"],
+  [/^(Отозвать|Очистить|Убрать|Отключить|Закрыть доступ|Закрыть гостевой)/,"block"],
+  [/^(Закрыть|Отменить|Пропуст)/,"close"], [/^(Выйти|Войти|Открыть локально)/,"door"],
+  [/^(Снять|Вернуть|Назад|‹|К предыдущему)/,"back"],
+  [/^(Проверить|Перейти к проверке|Посмотреть|Показать|Открыть сводку)/,"view"],
+  [/^(Поделиться|Отправить|Текст проверен)/,"send"], [/пароль|ключ|доступ|guest/i,"lock"],
+  [/^(Синхрон|Повторить|Обновить|Доступна новая|Заменить)/,"refresh"],
+  [/^(Принял|Посетил|Сдано|Подтвердить|Отметить|Завершить|Выбрать)/,"check"],
+  [/^(Перенести|Отложить|Начать|Время)/,"time"], [/QR-код/,"qr"],
+  [/ссылк|Связать|связи/i,"link"], [/^(Внести|Событие|Приём лекарства|Создать|Заполнить)/,"plus"],
+  [/расписан|недел|дату|сегодня|история|план/i,"calendar"],
+  [/^(Настроить|Включить)/,"settings"], [/^(Источник|Бланк|Предыдущий бланк|Открыть документ|Журнал|Весь журнал)/,"file"],
+  [/^(Открыть|К |Дальше|Разобрать|Подготовить)/,"next"]
+];
 function setActionColor(button) {
   if (button.dataset.fullAction) {
     for (const attr of ["title","aria-label"])
       if (button.getAttribute(attr) === button.dataset.fullAction) button.removeAttribute(attr);
     delete button.dataset.fullAction;
   }
-  const label = button.textContent.trim().replace(/^[+＋]\s*/, "");
+  const label = button.textContent.trim().replace(/^[+＋]\s+(?=[А-ЯЁа-яё])/u, "");
+  delete button.dataset.tool;
+  if (label === "‹" || label === "›") return;
   const action = /^Добавить(?:\s|$)/i.test(label) ? "add"
     : /^Сохранить(?:\s|$)/i.test(label) ? "save"
     : /^(Изменить|Редактировать)(?:\s|$)/i.test(label) ? "edit"
@@ -795,22 +841,34 @@ function setActionColor(button) {
     : /^Отмена(?:\s|$)/i.test(label) ? "cancel" : "";
   if (action) button.dataset.actionColor = action;
   else delete button.dataset.actionColor;
-  if (shortActions[action] && button.childNodes.length === 1 && button.firstChild.nodeType === Node.TEXT_NODE) {
+  if (button.childNodes.length !== 1 || button.firstChild.nodeType !== Node.TEXT_NODE) return;
+  if (button.matches("nav button,.card-grid button,.section-picker button,.file-tabs button,.period-picker button,.directory-tabs button,.plan-filters button,.lab-filters button,.guide-filters button,[aria-pressed],.iq-week button,.chart-value-link")) return;
+  const icon = !action && (toolIcons.find(([pattern])=>pattern.test(label))?.[1] ||
+    (/^[А-ЯЁа-яёA-Za-z]/.test(label) ? "next" : ""));
+  if (icon) button.dataset.tool = icon;
+  const compact = shortActions[action] || compactLabels.get(label) || label.replace(/^‹\s+/,"");
+  if (compact !== button.textContent || shortActions[action] || icon) {
     button.dataset.fullAction = label;
     if (!button.title) button.title = label;
     if (!button.hasAttribute("aria-label")) button.setAttribute("aria-label",label);
-    button.firstChild.data = shortActions[action];
+    button.firstChild.data = compact;
   }
 }
 const buttonLabels = new MutationObserver(changes => {
   for (const button of new Set(changes.map(change=>change.target))) setActionColor(button);
 });
+for (const button of document.querySelectorAll("header button")) {
+  setActionColor(button);
+  buttonLabels.observe(button,{childList:true});
+}
 function el(tag, text, parent = main) {
   let n = document.createElement(tag);
   if (text !== undefined) n.textContent = text;
   if (tag === "button") {
+    parent.append(n);
     setActionColor(n);
     buttonLabels.observe(n,{childList:true});
+    return n;
   }
   parent.append(n);
   return n;
