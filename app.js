@@ -6952,6 +6952,21 @@ function editLabResult(template, editing = false) {
 }
 const labSeriesKey = (r) => JSON.stringify([r["Показатель"], r["Единица"]]);
 const labNumber = new Intl.NumberFormat("ru", { maximumFractionDigits: 6 });
+function guideComparison(r, guide) {
+  if (!guide || !guide.slice(0,2).some(Number.isFinite)) return null;
+  const [lo,hi,caption] = guide;
+  const a = Number(r.Значение), b = Number(r["Верхняя граница"] || r.Значение);
+  const neutral = {label:"🔵 Только ориентир", color:"--accent", kind:"neutral"};
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return neutral;
+  // Historical guides store the comparison rule in the source caption.
+  if (lo === null && /среднее/i.test(caption))
+    return {...neutral,label:"🔵 " + (b < hi ? "Ниже среднего" : a > hi ? "Выше среднего" : "На уровне среднего")};
+  const strict = /менее\s+\d/i.test(caption);
+  if (lo === null && !strict) return neutral;
+  const low = lo !== null && a < lo, high = hi !== null && (strict ? b >= hi : b > hi);
+  if (low || high) return {label:low && high ? "🔴 Вне диапазона" : low ? "🔴 Ниже ориентира" : "🔴 Выше ориентира",color:"--guide-out",kind:"out"};
+  return {label:"🟢 В пределах",color:"--lab-normal",kind:"inside"};
+}
 function renderLabTrends() {
   const panel = el("section");
   panel.className = "lab-trends";
@@ -7097,6 +7112,7 @@ function renderLabTrends() {
       (start ? shortDate(start)+" — "+shortDate(end)+" · " : "")+"Показателей за период — "+visibleSeries.size;
     const words = [normalize(search.value)];
     const counts = new Map(tabs.map((t) => [t.name, 0]));
+    const totals = {inside:0,out:0,neutral:0};
     select.replaceChildren();
     const groups = new Map();
     for (const [key, entries] of visibleSeries) {
@@ -7117,7 +7133,9 @@ function renderLabTrends() {
         g.label = group;
         groups.set(group, g);
       }
-      el("option", title, groups.get(group)).value = key;
+      const comparison = guideComparison(r,overlays.get(r));
+      if (comparison) totals[comparison.kind]++;
+      el("option", comparison ? comparison.label+" · "+title : title, groups.get(group)).value = key;
     }
     for (const { name, button } of tabs) {
       button.textContent = name + " · " + counts.get(name);
@@ -7127,6 +7145,8 @@ function renderLabTrends() {
     count.textContent = empty
       ? (invalid ? "" : !visibleSeries.size ? "За этот период измерений нет. Выберите другие даты." : "Ничего не найдено. Измените запрос или фильтр.")
       : "По последнему результату за период. Справочные значения служат для сравнения и не определяют отклонения.";
+    if (!empty && mode === "Со справочной нормой")
+      count.textContent = "Последний результат за период · 🟢 В пределах "+totals.inside+" · 🔴 Вне ориентира "+totals.out+" · 🔵 Без оценки "+totals.neutral;
     for (const elem of [label, chart, summary, details, legend])
       elem.hidden = empty;
     if (empty) {
@@ -7183,11 +7203,12 @@ function renderLabTrends() {
     (r["Единица"] ? " " + r["Единица"] : "");
   function show(point) {
     const ref = refs.get(point);
+    const comparison = guideComparison(point,overlays.get(point));
+    summary.style.color = comparison ? "var("+comparison.color+")" : "";
     const value =
       format(point) +
       " · " +
-      (ref ? labStatus(point, ref) + " · " : "") +
-      referenceText(ref);
+      (comparison ? comparison.label : (ref ? labStatus(point, ref) + " · " : "") + referenceText(ref));
     if (summary.textContent !== value) summary.textContent = value;
     const g = overlays.get(point);
     info.hidden = !g;
@@ -7214,12 +7235,16 @@ function renderLabTrends() {
     legend.textContent = points.some(p => refs.get(p)?.slice(0,2).some(Number.isFinite))
       ? "┄┄ Границы нормы по датам · оранжевые точки вне нормы"
       : points.some(p => refs.get(p)?.[4] === "absence") ? "Текстовая норма из бланка · оранжевые точки вне нормы" : "В бланке нет числовой границы.";
+    if (points.some(r=>guideComparison(r,overlays.get(r))) && !points.some(r=>refs.get(r)))
+      legend.textContent = "Сравнение со справочным ориентиром по датам";
     positions = drawLabTrends(chart, points, refs, overlays);
     show(latest);
     list.replaceChildren();
     for (const r of [...points].reverse()) {
       const item = el("li", undefined, list);
-      el("strong", format(r) + " · " + referenceText(refs.get(r)), item);
+      const comparison = guideComparison(r,overlays.get(r));
+      const heading = el("strong", format(r) + " · " + (comparison?.label || referenceText(refs.get(r))), item);
+      if (comparison) heading.style.color = "var("+comparison.color+")";
       if (overlays.has(r)) describe(el("small","",item),overlays.get(r));
       if (r["Источник / примечание"]) el("p", r["Источник / примечание"], item);
       btn("Источник результата", () => openSource(r), item);
@@ -7341,7 +7366,8 @@ function drawLabTrends(canvas, records, refs, overlays) {
   }
   points.forEach((p, i) => {
     const x = positions[i];
-    ctx.fillStyle =
+    const comparison = guideComparison(records[i],overlays.get(records[i]));
+    ctx.fillStyle = comparison ? colors.getPropertyValue(comparison.color).trim() :
       labStatus(records[i], refs.get(records[i])) === "Отклонения"
         ? colors.getPropertyValue("--lab-alert").trim()
         : ctx.strokeStyle;

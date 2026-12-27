@@ -784,11 +784,13 @@ button.doc-list-button {
 }
 .lab-trends {
   --lab-normal: #00835d;
+  --guide-out: #bb253e;
   --lab-alert: #c45109;
 }
 @media (prefers-color-scheme: dark) {
   .lab-trends {
     --lab-normal: #4de0af;
+    --guide-out: #ff8396;
     --lab-alert: #ff9954;
   }
 }
