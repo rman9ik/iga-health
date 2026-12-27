@@ -807,11 +807,13 @@ function note(t) {
 }
 const tabs = {
   today: "Сегодня",
-  med: "Лекарства",
+  med: "Расписание",
   journal: "Журнал",
   settings: "Настройки",
 };
 const screens = {
+  reminders: "Уведомления",
+  sharing: "Доступ для врача",
   inbox: "AI-помощник",
   ...tabs,
   directory: "ДМС и клиники",
@@ -828,6 +830,8 @@ const screens = {
   therapy: "План лечения",
 };
 const parents = {
+  reminders: "settings",
+  sharing: "settings",
   inbox: "today",
   directory: "journal",
   profile: "settings",
@@ -842,12 +846,15 @@ const parents = {
   history: "med",
   therapy: "med",
 };
-function go(screen) {
+let labView="trends",scheduleView="all"
+function go(screen,view) {
   if (
     doctor &&
     [
       "inbox",
       "settings",
+      "reminders",
+      "sharing",
       "export",
       "orders",
       "account",
@@ -857,6 +864,8 @@ function go(screen) {
     ].includes(screen)
   )
     return;
+  if(screen==="lab")labView=cardTarget?"plan":view||"trends"
+  if(screen==="med")scheduleView=view||"all"
   tab = screen;
   page = 0;
   render();
@@ -908,7 +917,7 @@ function inboxPage() {
     const items = queue().reverse().filter(item => item.status !== "cancelled");
     early.hidden = !items.length;
     if (!items.length) return;
-    el("h3", "Заявки · " + items.length, early);
+    el("h3", "Документы в обработке · " + items.length, early);
     el("p", "Подготовка продолжается. Оригиналы уже можно скачать.", early);
     for (const item of items) {
       const card = el("article", undefined, early);
@@ -1041,7 +1050,7 @@ function inboxPage() {
   }
   function phonePanel() {
     const panel = el("details", undefined, root);
-    el("summary", "iPhone · Отправить в IgA", panel);
+    el("summary", "Настроить отправку с iPhone", panel);
     const status = el(
       "p",
       phone
@@ -1528,7 +1537,7 @@ function inboxPage() {
     early.replaceChildren();
     root.replaceChildren();
     const panel = el("section", undefined, root);
-    el("h3", "Облачный помощник", panel);
+    el("h3", "Обработка документов", panel);
     el(
       "p",
       ai?.configured
@@ -1537,9 +1546,11 @@ function inboxPage() {
       panel,
     );
     if (ai) {
+      const usage=el("details",undefined,panel)
+      el("summary","Расходы за месяц",usage)
       el(
         "small",
-        "За месяц с резервом $" +
+        "С учётом резерва $" +
           (ai.spent / 1e6).toFixed(4) +
           " из $5 · заявок " +
           ai.count +
@@ -1548,9 +1559,9 @@ function inboxPage() {
           " входящих / " +
           ai.output +
           " исходящих",
-        panel,
+        usage,
       );
-      const meter = el("progress", undefined, panel);
+      const meter = el("progress", undefined, usage);
       meter.max = 5000000;
       meter.value = ai.spent;
       meter.style.width = "100%";
@@ -1559,6 +1570,7 @@ function inboxPage() {
     if (phoneNotice) el("p", phoneNotice, root);
     const box = el("section", undefined, root);
     box.className = "intake-upload";
+    root.prepend(box)
     el("h3", "Новый документ", box);
     el(
       "p",
@@ -1760,7 +1772,7 @@ function inboxPage() {
           Number(["done", "cancelled"].includes(a.status)) -
           Number(["done", "cancelled"].includes(b.status)),
       );
-    el("h3", "Заявки · " + jobs.length, root);
+    el("h3", "История обработки · " + jobs.length, root);
     btn("Обновить очередь", () => run(load), root);
     if (!jobs.length) el("p", "Очередь пуста", root);
     const worker = location.hostname === "127.0.0.1";
@@ -1887,6 +1899,16 @@ function inboxPage() {
   }
   run(load);
 }
+function sectionPicker(title,items,current,choose){
+  const bar=el("div")
+  bar.className="section-picker"
+  bar.setAttribute("role","group")
+  bar.setAttribute("aria-label",title)
+  for(const [key,label] of items){
+    const b=btn(label,()=>choose(key),bar)
+    b.setAttribute("aria-pressed",String(current===key))
+  }
+}
 function overview() {
   const date = today();
   const scheduledToday = dailyMeds(date);
@@ -1903,11 +1925,11 @@ function overview() {
     }).format(new Date(date + "T12:00:00Z")),
     card,
   );
-  el("h3", "Приём сегодня", card);
+  el("h3", "Приём лекарств сегодня", card);
   el(
     "p",
     scheduledToday.length
-      ? "Принято " + done + " из " + scheduledToday.length
+      ? "Принято " + done + " из " + scheduledToday.length + " · Без отметки " + scheduledToday.filter(m=>!data.logs[date+"|"+m.id]?.status).length
       : "Нет запланированных приёмов",
     card,
   );
@@ -1925,17 +1947,19 @@ function overview() {
     },
     card,
   ).className = "primary";
-  if (!doctor && !local && !expired && auth)
-    btn("＋ Добавить документ · AI-помощник", () => go("inbox")).className =
-      "inbox-open";
-  monitorCard(date);
+  const summary=el("div")
+  summary.className="day-summary"
+  summary.append(card)
+  monitorCard(date,summary);
+  if(!doctor){
+    const actions=el("div")
+    actions.className="day-actions"
+    btn("＋ Внести показатели",()=>{tab="health";page=0;recordForm("health",healthFields(date))},actions)
+    if(!local&&!expired&&auth)btn("＋ Загрузить документ",()=>go("inbox"),actions).className="inbox-open"
+    else btn("Открыть документы",()=>go("photo"),actions)
+  }
   examReminders(date);
   wellnessCharts(date);
-  cards([
-    ["health", "Измерения и симптомы"],
-    ["lab", "Анализы и консультации"],
-    ["stock", "Упаковки и остатки"],
-  ]);
 }
 const wellnessMetrics = [
   ["pulse", "♥", "Пульс", "уд/мин", "Пульс"],
@@ -2031,7 +2055,7 @@ function wellnessBuckets(date, period, selected) {
 function wellnessCharts(date) {
   const section = el("section");
   section.className = "wellness";
-  el("h3", "Самочувствие", section);
+  el("h3", "Динамика самочувствия", section);
   const picker = el("div", undefined, section);
   picker.className = "period-picker";
   picker.setAttribute("role", "group");
@@ -2359,13 +2383,20 @@ function drawWellness(canvas, points, seriesCount, active = -1) {
   }
 }
 function journal() {
+  el("h3","Здоровье и обследования")
   cards([
-    ...(!doctor ? [["directory", "Полисы, клиники и врачи"]] : []),
     ["health", "Измерения и симптомы"],
-    ["lab", "Анализы и консультации"],
+    ["lab", "Анализы, консультации и план"],
+  ])
+  el("h3","Лекарства")
+  cards([
     ["stock", "Упаковки и остатки"],
+    ["history", "Приёмы и пропуски по дням"],
+  ])
+  el("h3",doctor?"Медицинские документы":"Документы и страхование")
+  cards([
     ["photo", "Бланки, заключения и фото"],
-    ["history", "Отметки по дням"],
+    ...(!doctor ? [["directory", "Полисы, клиники и врачи"]] : []),
   ]);
 }
 const partSize = 750000;
@@ -2894,7 +2925,7 @@ async function readLive(token, key, message, clear, ticket) {
 }
 function sharePanel() {
   let section = el("article");
-  el("h3", "Доступ для врача", section);
+  el("h3", "Доступ по ссылке и QR-коду", section);
   if (local || !auth || expired) {
     el(
       "p",
@@ -4281,19 +4312,22 @@ function pushPanel(){
 }
 
 function settings() {
-  if(!doctor&&!local&&!expired&&auth)pushPanel()
+  const online=!local&&!expired&&auth
+  el("h3","Мой дневник")
   cards([
-    ...(!local && !expired && auth
-      ? [["inbox", "Обработка документов и расходы API"]]
-      : []),
     ["profile", "Личные данные и смена пароля"],
-    ["guest", "Отдельный вход для чтения"],
+    ...(online?[["reminders","Настроить напоминания на этом устройстве"]]:[]),
+    ["orders", "Лекарства, дозировки и курсы"],
   ]);
-  sharePanel();
+  if(online){
+    el("h3","Кто может читать дневник")
+    cards([["sharing","Ссылка и QR-код для врача"],["guest","Вход по паролю только для чтения"]])
+  }
+  el("h3","Данные и резервные копии")
   cards([
-    ["orders", "Графики, дозировки и курсы"],
-    ["account", "Профиль, синхронизация и конфликты"],
-    ["export", "Резервные копии и таблицы"],
+    ["account", "Синхронизация и расхождения"],
+    ["export", "Сохранить или восстановить данные"],
+    ...(online?[["inbox","Обработка документов и расходы"]]:[]),
   ]);
 }
 function render() {
@@ -4321,13 +4355,13 @@ function render() {
     const top = el("div");
     top.className = "today-heading";
     top.append(heading);
-    btn("QR-код", quickDoctor, top).className = "primary";
+    btn("QR-код для врача", quickDoctor, top).className = "primary";
   }
   if (tab !== "med") {
     if (day === calendarDay) day = today();
     calendarDay = today();
   }
-  for (const p of plans()) {
+  if(["today","med","stock","therapy"].includes(tab))for (const p of plans()) {
     if (!p.issue && p.first && p.m.enabled && p.buy <= today())
       note(
         p.m.name +
@@ -4339,6 +4373,8 @@ function render() {
       note(p.m.name + " · сегодня контроль — " + p.m.reviewName);
   }
   ({
+    reminders:()=>{if(!doctor&&!local&&!expired&&auth){pushPanel();main.querySelector("details").open=true}},
+    sharing:()=>{if(!doctor)sharePanel()},
     inbox: inboxPage,
     directory: () => privatePage(false),
     profile: () => privatePage(true),
@@ -5023,13 +5059,22 @@ function med() {
   tools.className = "row screen-tools";
   btn("История приёма", () => go("history"), tools);
   if (data.meds.length) btn("План лечения", () => go("therapy"), tools);
-  let date = field(main, "Дата", "date", day, true);
+  const dateBar=el("div")
+  dateBar.className="schedule-date"
+  const moveDay=n=>{day=n?scheduleOffset(day,n):today();render()}
+  btn("‹",()=>moveDay(-1),dateBar).setAttribute("aria-label","Предыдущий день")
+  let date = field(dateBar, "Дата", "date", day, true);
+  btn("›",()=>moveDay(1),dateBar).setAttribute("aria-label","Следующий день")
+  if(day!==today())btn("К сегодняшней дате",()=>moveDay(0),dateBar)
   if(!doctor&&day>=today()){
-    btn("＋ Событие",()=>editSchedule(),tools)
-    btn("＋ Приём",()=>editMed({id:id(),name:"",dose:"",time:"",days:[0,1,2,3,4,5,6],startDate:day,enabled:false,source:""}),tools)
+    const add=el("div")
+    add.className="day-actions"
+    btn("＋ Событие",()=>editSchedule(),add)
+    btn("＋ Приём лекарства",()=>editMed({id:id(),name:"",dose:"",time:"",days:[0,1,2,3,4,5,6],startDate:day,enabled:false,source:""}),add)
   }
+  sectionPicker("События дня",[["all","Все"],["med","Лекарства"],["routine","Контроль и режим"]],scheduleView,k=>{scheduleView=k;render()})
   const routine=dailyRoutine(day)
-  if(!routine.length)monitorCard(day);
+  if(!routine.length&&scheduleView!=="med")monitorCard(day);
   date.oninput = date.onchange = () => {
     if (!date.isConnected) return;
     day = date.value || today();
@@ -5049,6 +5094,8 @@ function med() {
   let done = active.filter(
     (m) => data.logs[day + "|" + m.id]?.status === "Принял",
   ).length;
+  if(scheduleView!=="routine"&&!active.length)el("p","На эту дату нет приёмов лекарств.")
+  if(scheduleView!=="routine"&&active.length){
   el(
     "p",
     (incomplete ? "Без спорных позиций · " : "") +
@@ -5057,7 +5104,9 @@ function med() {
   let pr = el("progress");
   pr.max = active.length || 1;
   pr.value = done;
-  [...routine,...active]
+  }
+  const visible=scheduleView==="routine"?routine:scheduleView==="med"?active:[...routine,...active]
+  visible
     .sort((a, b) => doseTime(a,day).localeCompare(doseTime(b,day)))
     .forEach((m) => {
       if(m.dailyRoutine===true)return routineRow(m,day)
@@ -5075,7 +5124,7 @@ function med() {
       );
       if(!doctor&&day>=today())btn("Изменить время или убрать",()=>editSchedule(m,true),a)
     });
-  if (!active.length) note("На выбранную дату нет запланированных приёмов.");
+  if (scheduleView==="routine"&&!visible.length&&!main.querySelector("article")) note("На эту дату нет измерений и других событий в расписании.");
 }
 function orders() {
   const disputed = new Set(rows.filter(blocked).map((r) => r.key));
@@ -5243,7 +5292,7 @@ function editMed(m) {
   btn("Отмена", render);
 }
 function records(key, fields) {
-  btn("Добавить запись", () => recordForm(key, fields)).className = "primary";
+  btn({health:"Добавить измерения",stock:"Добавить препарат",lab:"Добавить обследование"}[key]||"Добавить запись", () => recordForm(key, fields)).className = "primary";
   const items = data[key]
     .map((x, i) => ({ x, i }))
     .filter(
@@ -5271,6 +5320,10 @@ function records(key, fields) {
   }
   paged(items, ({ x, i }) => {
     const card = el("article");
+    if(key==="health"){
+      card.className="reading-card"
+      el("strong",[shortDate(x.Дата),x.Время].filter(Boolean).join(" · "),card)
+    }
     if(key==="stock")markDestination(card,x)
     if (key === "lab") {
       el(
@@ -5282,7 +5335,7 @@ function records(key, fields) {
     }
     for (const [name, value] of Object.entries(x))
       if (
-        value &&
+        value && !(key==="health"&&["Дата","Время","routineSlot"].includes(name)) &&
         !(key === "lab" && ["Дата", "Обследование / врач", "consultDoctor", "phoneExt", "phoneDigest"].includes(name))
       )
         el("p", name + ": " + value, card);
@@ -5344,13 +5397,17 @@ function reportButtons(record, card) {
 function recordForm(key, fields, editing, routineSlot, heading) {
   dirty = true;
   main.replaceChildren();
-  el("h2", heading || (editing ? "Изменить запись" : "Новая запись")).className =
+  el("h2", heading || (editing ? "Изменить запись" : {health:"Измерения и симптомы",stock:"Новый препарат в аптечке",lab:"Новое обследование"}[key]||"Новая запись")).className =
     "screen-title";
   focusScreen();
   const f = el("form");
-  const inputs = fields.map(([n, t, v, r]) =>
-    field(f, n, t, editing ? (editing[n] ?? "") : v, r),
-  );
+  const inputs = fields.map(([n, t, v, r]) =>{
+    if(key==="health"&&!routineSlot){
+      const group={"АД верхнее":"Основные показатели","Выпито жидкости, мл":"Баланс жидкости","Головокружение":"Симптомы и заметки"}[n]
+      if(group)el("h3",group,f)
+    }
+    return field(f, n, t, editing ? (editing[n] ?? "") : v, r)
+  });
   const b = el(
     "button",
     editing ? "Сохранить изменения" : "Сохранить запись",
@@ -5407,17 +5464,17 @@ function routineRow(item,date){
     openMeasurements(date,item)
   },card)
 }
-function monitorCard(date) {
+function monitorCard(date,parent=main) {
   if(doctor)return
   const routine=dailyRoutine(date)
   if(routine.length){
     const checks=routine.filter(x=>x.metrics)
     if(!checks.length)return
     const left=checks.filter(x=>routineMissing(x,date).length)
-    const card=el("article")
-    el("strong","Мониторинг · "+(checks.length-left.length)+"/"+checks.length,card)
-    el("p",left.length?"Осталось · "+left.map(x=>x.time).join(" · "):"✓ Все измерения внесены",card)
-    btn("Открыть контроль",()=>{day=date;go("med")},card)
+    const card=el("article",undefined,parent)
+    el("strong","Измерения сегодня",card)
+    el("p",left.length?"Без записи · "+left.map(x=>x.time).join(" · "):"✓ Все измерения внесены",card)
+    btn("К измерениям",()=>{day=date;go("med","routine")},card)
     return
   }
   if(availableLabRows("dailyRoutine").some(x=>x.Дата<=date))return
@@ -5425,7 +5482,7 @@ function monitorCard(date) {
   const present=(r,key)=>String(r[key]??"").trim()!==""
   const measures=[["АД","АД верхнее","АД нижнее"],["Пульс","Пульс"],["Вес","Вес кг"],["Температура","Температура °C"],["Сатурация","SpO2 %"]]
   const missing=measures.filter(([, ...keys])=>!entries.some(r=>keys.every(key=>present(r,key))))
-  const card=el("article")
+  const card=el("article",undefined,parent)
   const time=localStorage.getItem("iga-monitor-"+db.owner)
   el("strong",(time?time+" · ":"")+"Ежедневный контроль · "+(5-missing.length)+"/5",card)
   el("p",missing.length?"Осталось измерить · "+missing.map(x=>x[0]).join(", "):"✓ Все показатели внесены",card)
@@ -5442,13 +5499,13 @@ function healthFields(date) {
     ["АД нижнее", "number", ""],
     ["Пульс", "number", ""],
     ["Вес кг", "number", ""],
+    ["Температура °C", "number", ""],
+    ["SpO2 %", "number", ""],
     ["Выпито жидкости, мл", "number", ""],
     ["Выделено жидкости, мл", "number", ""],
     ["Головокружение", "text", ""],
     ["Слабость", "text", ""],
     ["Состояние ЖКТ", "text", ""],
-    ["Температура °C", "number", ""],
-    ["SpO2 %", "number", ""],
     ["Самочувствие / моча / высыпания", "textarea", ""],
   ];
 }
@@ -5459,9 +5516,10 @@ function health() {
   );
 }
 function lab() {
-  renderLabPlan();
-  renderLabTrends();
-  renderLabDocuments();
+  sectionPicker("Разделы обследований",[["trends","Графики"],["plan","План"],["visits","Записи"],["files","Бланки"]],labView,k=>{page=0;labView=k;render()})
+  if(labView==="plan"){renderLabPlan();main.querySelector(".exam-plan").open=true;return}
+  if(labView==="trends")return renderLabTrends()
+  if(labView==="files"){renderLabDocuments();main.lastElementChild.open=true;return}
   el("h3", "Анализы и консультации");
   records("lab", [
     ["Дата", "date", today(), true],
@@ -5652,12 +5710,11 @@ function examReminders(todayISO) {
   const panel = el("section");
   panel.className = "exam-reminders";
   const head = el("div", undefined, panel);
-  el("h3", "Обследования", head);
+  el("h3", "Ближайшие обследования", head);
   btn(
     "Весь план",
     () => {
-      go("lab");
-      main.querySelector(".exam-plan").open = true;
+      go("lab","plan");
     },
     head,
   );
@@ -5695,7 +5752,7 @@ function examReminders(todayISO) {
   }
   const later = [];
   for (const [i, date] of next.entries()) {
-    if (i < 2 || [...dates.get(date)].some((r) => r.appointmentRef))
+    if (i === 0 || date<=scheduleOffset(todayISO,1))
       show(date, panel);
     else later.push(date);
   }
@@ -5718,7 +5775,7 @@ function examReminders(todayISO) {
 function renderLabPlan() {
   const panel = el("details");
   panel.className = "exam-plan";
-  el("summary", "План сдачи анализов", panel);
+  el("summary", "План анализов и консультаций", panel);
   const planned = examRows();
   const next = plans()
     .filter((p) => p.review && (!p.override || planned.includes(p.override)))
@@ -6569,8 +6626,12 @@ function drawLabTrends(canvas, records, refs) {
   return positions;
 }
 function stock() {
-  el("p","Для ручного учёта укажите дату, остаток на эту дату и расход в сутки. Срок рассчитывается приблизительно. При изменении остатка обновите и дату.");
+  const help=el("details")
+  el("summary","Как рассчитать остаток лекарства",help)
+  el("p","Укажите дату, остаток на эту дату и расход в сутки. Срок рассчитывается приблизительно. При изменении остатка обновите и дату.",help);
+  if(plans().length)el("h3","Автоматический учёт по отметкам")
   plans().forEach((p) => planCard(p, "stock"));
+  el("h3","Ручной учёт запасов")
   records("stock", [
     ["Дата", "date", today(), true],
     ["Препарат и форма", "text", "", true],
@@ -7315,6 +7376,7 @@ function privateBackup(){
 }
 
 function exports() {
+  el("h3","Сохранить копию дневника")
   note(
     "JSON содержит фотографии и медицинские данные без шифрования. Храните копии в защищённой папке вне репозитория.",
   );
@@ -7363,7 +7425,7 @@ function exports() {
         csvPanel,
       );
   }
-  el("h2", "Проверка и объединение");
+  el("h3", "Восстановить из резервной копии");
   note(
     "Выберите экспорты 1.0 с Windows и iPhone либо JSON 2.0 этого профиля. Исходные файлы и хранилище 1.0 останутся без изменений.",
   );
