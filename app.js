@@ -991,6 +991,13 @@ function focusScreen() {
   title.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
+const tileText = {
+  health:"Замеры и симптомы",iqos:"Сеансы и время",lab:"Анализы и план",
+  stock:"Запасы лекарств",history:"Отметки по дням",photo:"Бланки и фото",
+  directory:"Полисы и врачи",profile:"Данные и пароль",reminders:"Напоминания",
+  orders:"Дозы и курсы",sharing:"Ссылка и QR-код",guest:"Только чтение",
+  account:"Синхронизация",export:"Копии и возврат",inbox:"Файлы и расходы"
+};
 function cards(items) {
   const grid = el("div");
   grid.className = "card-grid";
@@ -999,7 +1006,9 @@ function cards(items) {
     button.setAttribute("aria-label", screens[screen]);
     button.className = "link-card";
     button.dataset.destination = screen;
-    el("small", caption, button);
+    button.title = caption;
+    button.setAttribute("aria-description",caption);
+    el("small", tileText[screen] || caption, button);
   }
 }
 function safeForAI(text) {
@@ -8496,6 +8505,94 @@ function exports() {
       }
     });
 }
+function enablePullRefresh(reg) {
+  const hint = el("div","",document.body);
+  hint.className = "pull-hint";
+  hint.setAttribute("role","status");
+  hint.hidden = true;
+  let start, ready=false, checking=false, timerId;
+  function protectedInput(){
+    return dirty || busy || document.querySelector("dialog[open],form[aria-busy=true]");
+  }
+  function message(text,delay=0){
+    clearTimeout(timerId);
+    hint.textContent=text;
+    hint.hidden=!text;
+    if(delay)timerId=setTimeout(()=>{hint.hidden=true},delay);
+  }
+  function blocked(){
+    if(!protectedInput())return false;
+    message("Завершите ввод или сохраните изменения",2800);
+    return true;
+  }
+  function reload(){
+    if(!blocked())location.reload();
+    else checking=false;
+  }
+  navigator.serviceWorker.addEventListener("controllerchange",()=>{
+    if(checking || !$("#update").hidden) reload();
+  });
+  async function refreshApp(){
+    if(checking || blocked())return;
+    checking=true;
+    message("Проверяем обновления…");
+    try {
+      if(!reg.waiting && !reg.installing && navigator.onLine) await reg.update();
+      const worker=reg.installing;
+      if(worker) await new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>finish(false),30000);
+        function finish(ok){
+          clearTimeout(timeout);
+          worker.removeEventListener("statechange",watch);
+          ok ? resolve() : reject();
+        }
+        function watch(){
+          if(worker.state==="redundant")finish(false);
+          else if(["installed","activating","activated"].includes(worker.state))finish(true);
+        }
+        worker.addEventListener("statechange",watch);
+        watch();
+      });
+      if(blocked()){checking=false;return}
+      if(!reg.waiting){reload();return}
+      message("Устанавливаем обновление…");
+      reg.waiting.postMessage("activate");
+      setTimeout(()=>{if(checking){checking=false;message("Повторите обновление",2500)}},10000);
+    } catch {
+      checking=false;
+      message("Не удалось проверить обновление. Повторите позже",3000);
+    }
+  }
+  function cancel(){
+    if(start && !checking)message("");
+    start=null;
+    ready=false;
+  }
+  document.addEventListener("touchstart",e=>{
+    cancel();
+    if(checking || e.touches.length!==1 || scrollY>0 || !db ||
+       document.querySelector("dialog[open]") ||
+       e.target.closest("input,textarea,select,canvas,[contenteditable],iframe"))return;
+    for(let n=e.target;n && n!==document.body;n=n.parentElement)
+      if(n.scrollTop>0)return;
+    const t=e.touches[0];
+    if(t.clientX>24 && t.clientX<innerWidth-24)start={x:t.clientX,y:t.clientY};
+  },{passive:true});
+  document.addEventListener("touchmove",e=>{
+    if(!start)return;
+    const t=e.touches[0],dy=t.clientY-start.y;
+    if(e.touches.length!==1 || dy<0 || scrollY>0 || Math.abs(t.clientX-start.x)>Math.max(12,dy*.75))return cancel();
+    if(e.cancelable)e.preventDefault();
+    ready=dy>=96;
+    message(ready?"↻ Отпустите для обновления":"↓ Потяните вниз для обновления");
+  },{passive:false});
+  document.addEventListener("touchcancel",cancel);
+  document.addEventListener("touchend",()=>{
+    const run=ready;
+    cancel();
+    if(run)refreshApp();
+  });
+}
 if (!doctor && "serviceWorker" in navigator) {
   navigator.serviceWorker
     .register("./sw.js", { updateViaCache: "none" })
@@ -8509,16 +8606,14 @@ if (!doctor && "serviceWorker" in navigator) {
               "Сохраните формы во всех вкладках и сделайте резервную копию. Обновить приложение?",
             )
           )
-            reg.waiting.postMessage("activate");
+            reg.waiting ? reg.waiting.postMessage("activate") : location.reload();
         };
       };
       announce();
       reg.addEventListener("updatefound", () =>
         reg.installing?.addEventListener("statechange", announce),
       );
-      navigator.serviceWorker.addEventListener("controllerchange", () => {
-        if (!$("#update").hidden) location.reload();
-      });
+      enablePullRefresh(reg);
     })
     .catch(() => {
       $("#notice").textContent = "Автономная загрузка пока недоступна.";
