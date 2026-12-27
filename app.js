@@ -7072,6 +7072,18 @@ function renderLabTrends() {
   search.placeholder = "Название, группа или единица";
   const filters = el("div", undefined, panel);
   filters.className = "lab-filters";
+  let guideMode = "";
+  const subfilters = el("div", undefined, panel);
+  subfilters.className = "guide-filters";
+  subfilters.setAttribute("role","group");
+  subfilters.setAttribute("aria-label","Сравнение со справочными значениями");
+  const guideButtons = [["inside","🟢 В пределах"],["out","🔴 Вне ориентира"],["neutral","🔵 Без оценки"]].map(([kind,title]) => {
+    const button = btn(title, () => {
+      guideMode = guideMode === kind ? "" : kind;
+      refresh();
+    }, subfilters);
+    return {kind,title,button};
+  });
   const count = el("small", undefined, panel);
   count.setAttribute("aria-live", "polite");
   let mode = "Все";
@@ -7080,6 +7092,7 @@ function renderLabTrends() {
       name,
       () => {
         mode = name;
+        guideMode = "";
         refresh();
       },
       filters,
@@ -7128,13 +7141,14 @@ function renderLabTrends() {
       counts.set("Все", counts.get("Все") + 1);
       counts.set(status, counts.get(status) + 1);
       if (mode !== "Все" && status !== mode) continue;
+      const comparison = guideComparison(r,overlays.get(r));
+      if (comparison) totals[comparison.kind]++;
+      if (guideMode && comparison?.kind !== guideMode) continue;
       if (!groups.has(group)) {
         const g = el("optgroup", undefined, select);
         g.label = group;
         groups.set(group, g);
       }
-      const comparison = guideComparison(r,overlays.get(r));
-      if (comparison) totals[comparison.kind]++;
       el("option", comparison ? comparison.label+" · "+title : title, groups.get(group)).value = key;
     }
     for (const { name, button } of tabs) {
@@ -7145,8 +7159,16 @@ function renderLabTrends() {
     count.textContent = empty
       ? (invalid ? "" : !visibleSeries.size ? "За этот период измерений нет. Выберите другие даты." : "Ничего не найдено. Измените запрос или фильтр.")
       : "По последнему результату за период. Справочные значения служат для сравнения и не определяют отклонения.";
-    if (!empty && mode === "Со справочной нормой")
-      count.textContent = "Последний результат за период · 🟢 В пределах "+totals.inside+" · 🔴 Вне ориентира "+totals.out+" · 🔵 Без оценки "+totals.neutral;
+    subfilters.hidden = mode !== "Со справочной нормой";
+    if (!subfilters.hidden) {
+      for (const {kind,title,button} of guideButtons) {
+        button.textContent = title+" · "+totals[kind];
+        button.setAttribute("aria-pressed", String(guideMode === kind));
+        button.disabled = !totals[kind] && guideMode !== kind;
+      }
+      if (!empty) count.textContent = "По последнему результату за период. " +
+        (guideMode ? "Нажмите выбранный счётчик ещё раз, чтобы снять фильтр." : "Выберите цветной счётчик для фильтрации.");
+    }
     for (const elem of [label, chart, summary, details, legend])
       elem.hidden = empty;
     if (empty) {
