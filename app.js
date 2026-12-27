@@ -826,6 +826,7 @@ const screens = {
   directory: "ДМС и клиники",
   profile: "Профиль",
   guest: "Гостевой доступ",
+  iqos:"IQOS",
   health: "Самочувствие",
   lab: "Обследования",
   stock: "Аптечка",
@@ -843,6 +844,7 @@ const parents = {
   directory: "journal",
   profile: "settings",
   guest: "settings",
+  iqos:"journal",
   health: "journal",
   lab: "journal",
   stock: "journal",
@@ -2115,55 +2117,173 @@ function agendaCard(date){
   }
   updateAgenda()
 }
-function iqosCard(){
+const iqAttempted=new Set()
+let iqPeriod="week"
+const iqMidnight=d=>Date.parse(d+"T00:00:00+05:00")
+const iqDate=t=>new Date(t+18000000).toISOString().slice(0,10)
+const iqTime=t=>new Date(t+18000000).toISOString().slice(11,19)
+function iqDuration(ms){
+  const n=Math.floor(Math.max(0,ms)/1000)
+  return [Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,"0")).join(":")
+}
+function iqRows(){
+  return availableLabRows("iqos").filter(r=>Number.isSafeInteger(r.start)&&r.start>0&&r.start<8640000000000000&&(r.end==null||Number.isSafeInteger(r.end)&&r.end>=r.start&&r.end<8640000000000000)).sort((a,b)=>b.start-a.start)
+}
+function iqAdd(start,end){
+  const row={iqos:true,Дата:iqDate(start),Время:iqTime(start),start,...(end==null?{}:{end})}
+  data.lab.push(row)
+  keys.set(row,"lab:iqos_"+start)
+}
+function iqStats(list,from,to,now){
+  let count=0,ms=0
+  for(const r of list){
+    if(r.summary){
+      if(r.start>=from&&r.start<to){count+=r.count;ms+=r.ms}
+      continue
+    }
+    if(r.start>=from&&r.start<to)count++
+    ms+=Math.max(0,Math.min(to,r.end??now)-Math.max(from,r.start))
+  }
+  return {count,ms}
+}
+function iqManual(){
+  const dialog=labDialog("Добавить пропущенный сеанс")
+  const form=el("form",undefined,dialog)
+  const date=field(form,"Дата сеанса","date",today(),true)
+  date.max=today()
+  const time=field(form,"Начало · Алматы","time","",true)
+  time.step=1
+  const minutes=field(form,"Минуты","number","",true)
+  const seconds=field(form,"Секунды","number","0",true)
+  for(const f of [minutes,seconds]){f.step=1;f.min=0}
+  seconds.max=59
+  const error=el("p","",form)
+  error.setAttribute("role","alert")
+  const save=el("button","Сохранить сеанс",form)
+  save.type="submit";save.className="primary"
+  dialog.addEventListener("close",()=>{dirty=false},{once:true})
+  form.onsubmit=e=>{
+    e.preventDefault()
+    if(doctor||busy||!dialog.open)return
+    const start=Date.parse(date.value+"T"+time.value+"+05:00")
+    const end=start+1000*(60*Number(minutes.value)+Number(seconds.value))
+    if(!Number.isFinite(end)||end<=start||end>Date.now())return error.textContent="Укажите ненулевую длительность. Сеанс должен уже закончиться."
+    if(iqRows().some(r=>!r.summary&&(start===r.start||start<(r.end??Infinity)&&end>r.start)))return error.textContent="Это время уже занято другим сеансом."
+    dialog.close();dirty=false
+    iqPeriod=date.value===today()?"day":"year"
+    commit(()=>iqAdd(start,end))
+  }
+}
+function iqosCard(full=false){
   if(doctor||!db?.owner)return
-  const key="iga-iqos-v1:"+db.owner
+  const list=iqRows(),running=list.find(r=>r.end==null)
+  const last=Math.max(0,...list.map(r=>r.summary?r.last||0:r.end||0))
   const card=el("section")
   card.className="iqos-card"
   el("strong","IQOS · Время курения",card)
   const elapsed=el("div","",card),total=el("div","",card)
-  const action=btn("",toggle,card)
-  el("small","Только на этом устройстве · Алматы",card)
-  const duration=ms=>{
-    const n=Math.floor(Math.max(0,ms)/1000)
-    return [Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,"0")).join(":")
+  btn(running?"Завершить сеанс":"Начать сеанс",()=>{
+    if(!card.isConnected||busy||dirty)return
+    const now=Date.now()
+    if(now<(running?.start||last))return alert("Проверьте время устройства.")
+    commit(()=>{if(running)running.end=now;else iqAdd(now,null)})
+  },card).className="primary"
+  if(!full)btn("Журнал IQOS",()=>go("iqos"),card)
+  else btn("Добавить сеанс",iqManual,card)
+  el("small",local?"Локальный профиль · Алматы":"Синхронизация с дневником · Алматы",card)
+  function tick(){
+    const now=Date.now(),from=iqMidnight(today())
+    const stats=iqStats(list,from,from+86400000,now)
+    elapsed.textContent=running?"Сеанс · "+iqDuration(now-running.start):last?"С последнего сеанса · "+iqDuration(now-last):"Сеанс не начат"
+    total.textContent="Сегодня · "+iqDuration(stats.ms)+" · Сеансов "+stats.count
   }
-  let rendered
-  function refresh(save=false){
-    if(!card.isConnected)return
-    try{
-      const raw=localStorage.getItem(key)
-      const state=JSON.parse(raw||"{}")
-      const now=Date.now(),date=today()
-      const midnight=Date.parse(date+"T00:00:00+05:00")
-      if(state.date!==date)Object.assign(state,{date,count:0,ms:0})
-      const current=()=>state.start?Math.max(0,now-Math.max(midnight,state.start)):0
-      if(save&&rendered===raw){
-        if(state.start){
-          if(now<state.start)throw Error()
-          state.ms+=current()
-          state.count++
-          state.end=now
-          state.start=null
-        }else state.start=now
-        localStorage.setItem(key,JSON.stringify(state))
-      }
-      rendered=localStorage.getItem(key)
-      elapsed.textContent=state.start?"Сеанс · "+duration(now-state.start):state.end?"С последнего сеанса · "+duration(now-state.end):"Сеанс не начат"
-      total.textContent="Сегодня · "+duration(state.ms+current())+" · Сеансов "+(state.count+Number(!!state.start))
-      action.textContent=state.start?"Завершить сеанс":"Начать сеанс"
-      action.disabled=false
-    }catch{
-      elapsed.textContent="Не удалось обновить счётчик. Проверьте часы и хранилище браузера."
-      action.disabled=true
-    }
-  }
-  function toggle(){refresh(true)}
-  refresh()
+  tick()
   const timer=setInterval(()=>{
     if(!card.isConnected)clearInterval(timer)
-    else if(!document.hidden)refresh()
+    else if(!document.hidden)tick()
   },1000)
+  try{
+    const oldKey="iga-iqos-v1:"+db.owner
+    const old=JSON.parse(localStorage.getItem(oldKey)||"null")
+    if(old&&(old.count||old.start)){
+      const key="lab:iqos_old_"+(old.end||old.start)
+      if(rows.some(r=>r.key===key))localStorage.removeItem(oldKey)
+      else if(!iqAttempted.has(key)&&!dirty&&Number.isFinite(iqMidnight(old.date))&&(!old.start||!running)){
+        const owner=db
+        queueMicrotask(async()=>{
+          if(owner!==db||busy||dirty||!card.isConnected)return
+          await commit(()=>{
+            const start=iqMidnight(old.date);iqAttempted.add(key)
+            const r={iqos:true,summary:true,Дата:old.date,start,end:start,count:old.count||0,ms:old.ms||0,last:old.end||0}
+            data.lab.push(r);keys.set(r,key)
+            if(old.start&&!list.some(x=>x.start===old.start))iqAdd(old.start,null)
+          })
+          if(owner===db&&rows.some(r=>r.key===key&&r.value)&&localStorage.getItem(oldKey)===JSON.stringify(old))localStorage.removeItem(oldKey)
+        })
+      }
+    }
+  }catch{}
+  if(full)iqJournal(list)
+}
+function iqJournal(list){
+  const panel=el("section")
+  panel.className="iqos-card"
+  const tabs=el("div",undefined,panel)
+  const plot=el("div",undefined,panel)
+  const periods={day:"День",week:"Неделя",month:"Месяц",year:"Год"}
+  const buttons=Object.keys(periods).map(k=>btn(periods[k],()=>{iqPeriod=k;draw()},tabs))
+  function draw(){
+    plot.replaceChildren()
+    buttons.forEach((b,i)=>b.setAttribute("aria-pressed",String(Object.keys(periods)[i]===iqPeriod)))
+    const now=Date.now(),date=today(),mid=iqMidnight(date)
+    const bins=[]
+    const month=iqMidnight(date.slice(0,7)+"-01")
+    const anchor=new Date(month+18000000)
+    const monthAt=i=>Date.UTC(anchor.getUTCFullYear(),anchor.getUTCMonth()+i,1)-18000000
+    const n={day:24,week:7,month:30,year:12}[iqPeriod]
+    function edge(i){
+      if(iqPeriod==="year")return monthAt(i-11)
+      if(iqPeriod==="day")return mid+i*3600000
+      return mid+(1-n+i)*86400000
+    }
+    const stats=iqStats(list,edge(0),edge(n),now)
+    el("p",({day:"Сегодня",week:"Последние 7 дней",month:"Последние 30 дней",year:"Последние 12 месяцев"})[iqPeriod]+" · Сеансов "+stats.count+" · "+iqDuration(stats.ms),plot)
+    const split=iqPeriod==="day"?list.filter(r=>!r.summary):list
+    for(let i=0;i<n&&edge(i)<=now;i++){
+      const t=edge(i),d=iqDate(t)
+      const label=iqPeriod==="day"?iqTime(t).slice(0,5):iqPeriod==="year"?d.slice(5,7)+"."+d.slice(0,4):shortDate(d).slice(0,5)
+      bins.push({label,...iqStats(split,t,edge(i+1),now)})
+    }
+    const maxC=Math.max(1,...bins.map(x=>x.count)),maxT=Math.max(1,...bins.map(x=>x.ms))
+    el("small","Синим — число сеансов, бирюзовым — время курения",plot)
+    const bars=el("div",undefined,plot)
+    bars.className="iq-bars"
+    for(const x of bins){
+      const col=btn("",()=>{detail.textContent=describe(x)},bars)
+      col.setAttribute("aria-label",describe(x))
+      col.title=describe(x)
+      col.onfocus=col.onmouseenter=()=>{detail.textContent=describe(x)}
+      el("i",undefined,col).style.height=100*x.count/maxC+"%"
+      el("i",undefined,col).style.height=100*x.ms/maxT+"%"
+    }
+    function describe(x){return x.label+" · Сеансов "+x.count+" · "+iqDuration(x.ms)}
+    const axis=el("div",undefined,plot)
+    axis.style.display="flex";axis.style.justifyContent="space-between"
+    el("small",bins[0].label,axis)
+    if(bins.length>1)el("small",bins.at(-1).label,axis)
+    const detail=el("p",describe(bins.filter(x=>x.count||x.ms).at(-1)||bins.at(-1)),plot)
+    if(split!==list&&list.some(r=>r.summary&&r.Дата===date&&r.count))el("small","Прежний итог учтён за день без разбивки по часам.",plot)
+  }
+  draw()
+  el("h3","Все сеансы")
+  if(!list.length)el("p","Сеансов пока нет.")
+  for(const r of list){
+    if(r.summary&&!r.count)continue
+    const row=el("div")
+    row.className="iq-entry"
+    el("strong",shortDate(r.Дата)+(r.summary?" · Прежний итог": " · "+iqTime(r.start)),row)
+    el("div",r.summary?"Сеансов "+r.count+" · "+iqDuration(r.ms):r.end==null?"Идёт сейчас":iqDuration(r.end-r.start),row)
+  }
 }
 function overview() {
   const date = today();
@@ -2644,6 +2764,7 @@ function journal() {
   el("h3","Здоровье и обследования")
   cards([
     ["health", "Измерения и симптомы"],
+    ...(!doctor?[["iqos","Сеансы и время курения"]]:[]),
     ["lab", "Анализы, консультации и план"],
   ])
   el("h3","Лекарства")
@@ -4645,6 +4766,7 @@ function render() {
     directory: () => privatePage(false),
     profile: () => privatePage(true),
     guest: guestPage,
+    iqos:()=>iqosCard(true),
     today: overview,
     med,
     journal,
@@ -5566,7 +5688,7 @@ function records(key, fields) {
       ({ x }) =>
         !(
           key === "lab" &&
-          (x.dailyRoutine === true || x.labMeasure === true || x.labObservation === true ||
+          (x.iqos === true || x.dailyRoutine === true || x.labMeasure === true || x.labObservation === true ||
             x.labReference === true ||
             x.reportIndex === true ||
             x.therapySource === true ||

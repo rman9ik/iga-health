@@ -1001,3 +1001,12 @@ main form>h3{font-size:1rem;color:var(--accent);border-bottom:1px solid var(--li
 .iqos-card { border:1px solid #80899566; padding:1rem; border-radius:18px; margin-block:1rem; font-variant-numeric:tabular-nums }
 .iqos-card div { margin:.4rem 0 }
 .iqos-card small { display:block; margin-top:.4rem }
+
+.iqos-card button { margin:3px }
+.iqos-card button[aria-pressed=true] { background:#435ec2;color:white }
+.iqos-card .iq-bars { display:flex;height:128px;align-items:stretch;gap:2px;margin-top:1rem }
+.iqos-card .iq-bars button { display:flex;align-items:flex-end;flex:1;min-width:0;padding:0;border:0;margin:0;background:#8194b51c;border-radius:4px }
+.iq-bars button:hover,.iq-bars button:focus { outline:2px solid #8093eb }
+.iq-bars i { flex:1;background:#738cff;border-radius:3px 3px 0 0 }
+.iq-bars i+i { background:#21b9a4 }
+.iq-entry { display:flex;justify-content:space-between;flex-wrap:wrap;padding:.8rem 0;border-bottom:1px solid #80899566;font-variant-numeric:tabular-nums }
