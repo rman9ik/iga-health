@@ -1302,3 +1302,9 @@ main .card-grid button.link-card:active {filter:brightness(.92)}
   box-shadow:0 5px 20px #0002;
 }
 @media (pointer:coarse){html:has(.pull-hint){overscroll-behavior-y:contain}}
+[data-destination="chat"]{--tile:#258b88;--tile-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='2' d='M3 4h18v13H9l-6 4zM7 9h10M7 13h6'/%3E%3C/svg%3E")}
+.chat-list{max-height:42vh;overflow:auto;overscroll-behavior:contain;margin:12px 0}
+.chat-list>div{padding:10px 13px;margin:8px 0;border-radius:16px;width:fit-content;max-width:88%;overflow-wrap:anywhere;white-space:pre-wrap;background:color-mix(in srgb,#7286cf 15%,var(--card))}
+.chat-list .mine{margin-left:auto;background:color-mix(in srgb,#269f90 17%,var(--card))}
+.chat-list strong,.chat-list small{display:block;font-size:12px;margin:3px 0}
+.chat-list+form[hidden]{display:none}

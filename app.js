@@ -929,6 +929,7 @@ const tabs = {
   settings: "Настройки",
 };
 const screens = {
+  chat:doctor?"Связь с пациентом":"Связь с врачом",
   reminders: "Уведомления",
   sharing: "Доступ для врача",
   inbox: "AI-помощник",
@@ -948,6 +949,7 @@ const screens = {
   therapy: "План лечения",
 };
 const parents = {
+  chat:"journal",
   reminders: "settings",
   sharing: "settings",
   inbox: "today",
@@ -1012,10 +1014,11 @@ function focusScreen() {
   window.scrollTo(0, 0);
 }
 const tileText = {
+  chat:"Вопросы и ответы",
   health:"Замеры и симптомы",iqos:"Сеансы и время",lab:"Анализы и план",
   stock:"Запасы лекарств",history:"Отметки по дням",photo:"Бланки и фото",
   directory:"Полисы и врачи",profile:"Данные и пароль",reminders:"Напоминания",
-  orders:"Дозы и курсы",sharing:"Ссылка и QR-код",guest:"Только чтение",
+  orders:"Дозы и курсы",sharing:"Ссылка и QR-код",guest:"Вход по паролю",
   account:"Синхронизация",export:"Копии и возврат",inbox:"Файлы и расходы"
 };
 function cards(items) {
@@ -3021,10 +3024,98 @@ function drawWellness(canvas, points, seriesCount, active = -1) {
     });
   }
 }
+let chatSession=null;
+function chatPage(){
+  if(doctor?!chatSession:local||expired||!auth)return note("Для переписки нужен вход в облачный профиль.");
+  const owner=doctor?null:db, session=chatSession;
+  const panel=el("article"),status=el("p","Загрузка…",panel);
+  status.role="status";
+  const controls=el("div",undefined,panel);
+  const list=el("div",undefined,panel);
+  list.className="chat-list";
+  list.setAttribute("aria-label","История переписки");
+  const form=el("form",undefined,panel);
+  form.hidden=true;
+  const kinds={message:"Сообщение",question:"Вопрос",symptom:"Жалоба",advice:"Рекомендация"};
+  const kind=el("select",undefined,el("label","Тип сообщения",form));
+  for(const k of ["message","question",doctor?"advice":"symptom"])el("option",kinds[k],kind).value=k;
+  const input=el("textarea",undefined,el("label","Текст сообщения",form));
+  input.maxLength=3000;
+  input.rows=3;
+  input.required=true;
+  let nonce=crypto.randomUUID(),link=null,pending=false,before=null;
+  input.oninput=kind.onchange=()=>{dirty=!!input.value;nonce=crypto.randomUUID()};
+  const send=el("button","Отправить",form);
+  send.className="primary";
+  const feedback=el("p","",panel);
+  feedback.role="status";
+  const refreshChat=btn("Обновить",()=>load(),panel);
+  el("small","Для несрочных вопросов. Переписка хранится в облаке. Рекомендации не меняют назначения автоматически.",panel);
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if(input.value.trim())load({body:input.value.trim(),kind:kind.value,nonce});
+  };
+  async function load(action={},auto=false){
+    if(pending||!panel.isConnected)return;
+    pending=true;
+    if(!auto)feedback.textContent="";
+    send.disabled=refreshChat.disabled=true;
+    if(action.body)input.disabled=kind.disabled=true;
+    try{
+      const result=await shareRPC({p:{link,...session,...action}},owner,"chat");
+      if(!panel.isConnected)return;
+      if(action.body){
+        input.value="";dirty=false;nonce=crypto.randomUUID();
+        feedback.textContent="Отправлено";
+      }
+      if(link && link!==result.link && input.value){
+        input.value="";dirty=false;
+        feedback.textContent="Гостевая запись изменилась. Черновик сброшен.";
+      }
+      link=result.link;
+      controls.replaceChildren();
+      if(!doctor){
+        status.textContent=!link?"Создайте гостевой вход для врача.":!result.allow?"Переписка выключена.":result.active?"Переписка доступна гостю.":"Гостевой вход закрыт. Врач увидит сообщения после открытия доступа.";
+        if(link)btn(result.allow?"Выключить переписку":"Включить переписку",()=>{
+          if(result.allow||confirm("Все, кто войдёт под этим guest, смогут читать историю этой переписки и отвечать. Включить?"))load({allow:!result.allow});
+        },controls);
+        btn("Гостевой доступ",()=>go("guest"),controls);
+      }else status.textContent="Переписка с пациентом";
+      form.hidden=!result.allow;
+      if(auto && list.dataset.last===String(result.items.at(-1)?.id))return;
+      before=action.before||null;
+      list.dataset.last=String(result.items.at(-1)?.id);
+      const bottom=list.scrollHeight-list.clientHeight-list.scrollTop<30;
+      const pos=list.scrollTop;
+      list.replaceChildren();
+      if(before)btn("К последним",()=>load(),controls);
+      if(result.items.length===50)btn("Ранее",()=>load({before:result.items[0].id}),controls);
+      if(!result.items.length)el("p","Сообщений пока нет.",list);
+      for(const m of result.items){
+        const bubble=el("div",undefined,list);
+        bubble.className=m.guest===doctor?"mine":"theirs";
+        el("strong",(m.guest?"Гость":"Пациент")+" · "+kinds[m.kind],bubble);
+        el("div",m.body,bubble);
+        el("small",(m.archived?"Архив · ":"")+new Date(m.sent).toLocaleString("ru",{dateStyle:"short",timeStyle:"short"}),bubble);
+      }
+      list.scrollTop=!auto||bottom?list.scrollHeight:pos;
+    }catch{
+      status.textContent=doctor?"Переписка недоступна. Проверьте связь и разрешение пациента.":"Не удалось обновить переписку. Проверьте соединение.";
+      if(action.body)feedback.textContent="Отправка не подтверждена. Повторите попытку.";
+      if(doctor){list.replaceChildren();delete list.dataset.last;form.hidden=true}
+    }finally{pending=false;send.disabled=refreshChat.disabled=input.disabled=kind.disabled=false}
+  }
+  load();
+  const timer=setInterval(()=>{
+    if(!panel.isConnected)return clearInterval(timer);
+    if(!document.hidden)load({before},true);
+  },15000);
+}
 function journal() {
   el("h3","Здоровье и обследования")
   cards([
     ["health", "Измерения и симптомы"],
+    ...((doctor?chatSession:!local)?[["chat","Переписка"]]:[]),
     ...(!doctor?[["iqos","Сеансы и время курения"]]:[]),
     ["lab", "Анализы, консультации и план"],
   ])
@@ -3552,6 +3643,7 @@ async function readLive(token, key, message, clear, ticket) {
         new Date(head.stamp).toLocaleString("ru") +
         " · доступ " +
         liveDate(head.until);
+      if(tab==="chat" && main.querySelector(".chat-list"))return;
       render();
     } catch {
       hide();
@@ -4899,6 +4991,7 @@ function guestLogin(token, message, clear) {
         },
         header,
       );
+      chatSession={link:token,ticket:result.ticket};
       await readLive(token, key, message, clear, result.ticket);
     } catch {
       message.textContent =
@@ -5066,6 +5159,7 @@ function render() {
     directory: () => privatePage(false),
     profile: () => privatePage(true),
     guest: guestPage,
+    chat:chatPage,
     iqos:()=>iqosCard(true),
     today: overview,
     med,
