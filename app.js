@@ -2101,6 +2101,56 @@ function agendaCard(date){
   }
   updateAgenda()
 }
+function iqosCard(){
+  if(doctor||!db?.owner)return
+  const key="iga-iqos-v1:"+db.owner
+  const card=el("section")
+  card.className="iqos-card"
+  el("strong","IQOS · Время курения",card)
+  const elapsed=el("div","",card),total=el("div","",card)
+  const action=btn("",toggle,card)
+  el("small","Только на этом устройстве · Алматы",card)
+  const duration=ms=>{
+    const n=Math.floor(Math.max(0,ms)/1000)
+    return [Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,"0")).join(":")
+  }
+  let rendered
+  function refresh(save=false){
+    if(!card.isConnected)return
+    try{
+      const raw=localStorage.getItem(key)
+      const state=JSON.parse(raw||"{}")
+      const now=Date.now(),date=today()
+      const midnight=Date.parse(date+"T00:00:00+05:00")
+      if(state.date!==date)Object.assign(state,{date,count:0,ms:0})
+      const current=()=>state.start?Math.max(0,now-Math.max(midnight,state.start)):0
+      if(save&&rendered===raw){
+        if(state.start){
+          if(now<state.start)throw Error()
+          state.ms+=current()
+          state.count++
+          state.end=now
+          state.start=null
+        }else state.start=now
+        localStorage.setItem(key,JSON.stringify(state))
+      }
+      rendered=localStorage.getItem(key)
+      elapsed.textContent=state.start?"Сеанс · "+duration(now-state.start):state.end?"С последнего сеанса · "+duration(now-state.end):"Сеанс не начат"
+      total.textContent="Сегодня · "+duration(state.ms+current())+" · Сеансов "+(state.count+Number(!!state.start))
+      action.textContent=state.start?"Завершить сеанс":"Начать сеанс"
+      action.disabled=false
+    }catch{
+      elapsed.textContent="Не удалось обновить счётчик. Проверьте часы и хранилище браузера."
+      action.disabled=true
+    }
+  }
+  function toggle(){refresh(true)}
+  refresh()
+  const timer=setInterval(()=>{
+    if(!card.isConnected)clearInterval(timer)
+    else if(!document.hidden)refresh()
+  },1000)
+}
 function overview() {
   const date = today();
   agendaCard(date)
@@ -2140,6 +2190,7 @@ function overview() {
     },
     card,
   ).className = "primary";
+  iqosCard()
   const summary=el("div")
   summary.className="day-summary"
   summary.append(card)

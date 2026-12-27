@@ -997,3 +997,7 @@ main form>h3{font-size:1rem;color:var(--accent);border-bottom:1px solid var(--li
 .quick-reminder section > button { margin-right:.4rem }
 .quick-reminder details { margin-top:.8rem }
 .quick-reminder [role=alert]:empty { display:none }
+
+.iqos-card { border:1px solid #80899566; padding:1rem; border-radius:18px; margin-block:1rem; font-variant-numeric:tabular-nums }
+.iqos-card div { margin:.4rem 0 }
+.iqos-card small { display:block; margin-top:.4rem }
