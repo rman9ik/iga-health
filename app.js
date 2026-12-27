@@ -7014,9 +7014,15 @@ function renderLabTrends() {
     el("p", "Нет числовых результатов для графика.", panel);
     return;
   }
-  const catalog = new Map(), pointMap = new Map();
+  const catalog = new Map(), pointMap = new Map(), guides = new Map(), overlays = new Map();
   for (const pack of availableLabRows("labReference")) {
     try {
+      for (const [id,key,date,lo,hi,caption,title,url] of JSON.parse(pack.guides || "[]")) {
+        if (![id,key,date,caption,title,url].every(x=>typeof x==="string" && x) ||
+            ![lo,hi].every(x=>x===null || Number.isFinite(x)) ||
+            (lo!==null && hi!==null && lo>=hi) || !/^https:\/\/[a-z0-9.-]+\//i.test(url)) continue;
+        guides.set(JSON.stringify([id,key,date]),[lo,hi,caption,title,url]);
+      }
       for (const row of JSON.parse(pack.pointRefs || "[]")) {
         if (!Array.isArray(row) || row.length !== 11 || typeof row[3] !== "string" || !row[3] || typeof row[7] !== "string") continue;
         pointMap.set(row[0],pointMap.has(row[0]) ? null : row);
@@ -7043,6 +7049,8 @@ function renderLabTrends() {
     for (const r of entries) {
       const linked = docsByPoint.get(keys.get(r)) || [];
       refs.set(r, pointReference(r, linked, pointMap, referenceFor(r, linked, catalog)));
+      const guide = guides.get(JSON.stringify([keys.get(r),labSeriesKey(r),r.Дата]));
+      if (guide && (!refs.get(r) || refs.get(r)[4]==="note")) overlays.set(r,guide);
     }
   }
   const search = field(panel, "Поиск показателя", "search");
@@ -7116,10 +7124,11 @@ function renderLabTrends() {
     const empty = !select.options.length;
     count.textContent = empty
       ? (invalid ? "" : !visibleSeries.size ? "За этот период измерений нет. Выберите другие даты." : "Ничего не найдено. Измените запрос или фильтр.")
-      : "По последнему результату каждого показателя за выбранный период";
+      : "По последнему результату за период. Справочные ориентиры не влияют на фильтры.";
     for (const elem of [label, chart, summary, details, legend])
       elem.hidden = empty;
     if (empty) {
+      info.hidden = true;
       list.replaceChildren();
       summary.textContent = "";
       template = undefined;
@@ -7151,6 +7160,15 @@ function renderLabTrends() {
   chart.className = "chart-drilldown";
   const summary = el("p", undefined, panel);
   summary.setAttribute("aria-live", "polite");
+  const info = el("aside","",panel);
+  info.style.cssText="border-inline-start:3px solid #9371db;padding:0 12px;margin:12px 0;overflow-wrap:anywhere";
+  function describe(box,g) {
+    el("strong",g[1]===null ? "Как читать результат" : "Пунктир фиолетового цвета · ориентир",box);
+    el("div",g[2],box);
+    const link = el("a",g[3]+" ↗",box);
+    Object.assign(link,{href:g[4],target:"_blank",rel:"noopener noreferrer",referrerPolicy:"no-referrer"});
+    link.style.color="inherit";
+  }
   const details = el("details", undefined, panel);
   el("summary", "Точные значения и источники", details);
   const list = el("ul", undefined, details);
@@ -7169,6 +7187,13 @@ function renderLabTrends() {
       (ref ? labStatus(point, ref) + " · " : "") +
       referenceText(ref);
     if (summary.textContent !== value) summary.textContent = value;
+    const g = overlays.get(point);
+    info.hidden = !g;
+    if (info.guide !== g) {
+      info.guide = g;
+      info.replaceChildren();
+      if (g) describe(info,g);
+    }
   }
   function update() {
     labMetric = select.value;
@@ -7186,13 +7211,14 @@ function renderLabTrends() {
     if (!latest) return;
     legend.textContent = points.some(p => refs.get(p)?.slice(0,2).some(Number.isFinite))
       ? "┄┄ Границы нормы по датам · оранжевые точки вне нормы"
-      : points.some(p => refs.get(p)?.[4] === "absence") ? "Текстовая норма из бланка · оранжевые точки вне нормы" : "Числовая граница не установлена.";
-    positions = drawLabTrends(chart, points, refs);
+      : points.some(p => refs.get(p)?.[4] === "absence") ? "Текстовая норма из бланка · оранжевые точки вне нормы" : "В бланке нет числовой границы.";
+    positions = drawLabTrends(chart, points, refs, overlays);
     show(latest);
     list.replaceChildren();
     for (const r of [...points].reverse()) {
       const item = el("li", undefined, list);
       el("strong", format(r) + " · " + referenceText(refs.get(r)), item);
+      if (overlays.has(r)) describe(el("small","",item),overlays.get(r));
       if (r["Источник / примечание"]) el("p", r["Источник / примечание"], item);
       btn("Источник результата", () => openSource(r), item);
       btn("Изменить результат", () => editLabResult(r, true), item);
@@ -7226,7 +7252,8 @@ function renderLabTrends() {
   search.oninput = refresh;
   refresh();
 }
-function drawLabTrends(canvas, records, refs) {
+function drawLabTrends(canvas, records, refs, overlays) {
+  const plotRef = r => overlays.get(r) || refs.get(r);
   const points = records.map((r) => ({
     time: Date.parse(r["Дата"] + "T12:00:00Z"),
     low: Number(r["Значение"]),
@@ -7240,7 +7267,7 @@ function drawLabTrends(canvas, records, refs) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return positions;
   const bounds = records
-    .flatMap((r) => refs.get(r)?.slice(0, 2) ?? [])
+    .flatMap((r) => plotRef(r)?.slice(0, 2) ?? [])
     .filter(Number.isFinite);
   const min = Math.min(...bounds, ...points.map((p) => p.low));
   const max = Math.max(...bounds, ...points.map((p) => p.high));
@@ -7270,14 +7297,16 @@ function drawLabTrends(canvas, records, refs) {
   ctx.setLineDash([9, 6]);
   ctx.lineWidth = 2.5;
   records.forEach((r, i) => {
-    const ref = refs.get(r);
+    const ref = plotRef(r);
+    ctx.strokeStyle = overlays.has(r) ? "#9371db" : ctx.fillStyle;
+    ctx.setLineDash(overlays.has(r) ? [4,4] : [9,6]);
     if (!ref || (ref[0] === null && ref[1] === null)) return;
     const [lo, hi] = ref,
       x = positions[i];
     const left = i ? (positions[i - 1] + x) / 2 : 76,
       right = i === records.length - 1 ? 568 : (positions[i + 1] + x) / 2;
     ctx.globalAlpha = 0.09;
-    ctx.fillRect(left, y(hi ?? max), right - left, y(lo ?? min) - y(hi ?? max));
+    if (!overlays.has(r)) ctx.fillRect(left, y(hi ?? max), right - left, y(lo ?? min) - y(hi ?? max));
     ctx.globalAlpha = 1;
     for (const v of [lo, hi])
       if (v !== null) {
