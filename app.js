@@ -7039,12 +7039,32 @@ function renderLabTrends() {
   const label = el("label", "Показатель", panel);
   const select = el("select", undefined, label);
   const normalize = (x) => x.toLowerCase().replaceAll("ё", "е").trim();
+  const visibleSeries = new Map();
   function refresh() {
+    const custom = picker.value === "custom";
+    dates.hidden = !custom;
+    if (!from.dataset.initialized) {
+      from.value = [...series.values()].map(items=>items[0].Дата).sort()[0];
+      to.value = today();
+      from.dataset.initialized = "1";
+    }
+    const end = custom ? to.value : today();
+    const start = custom ? from.value : picker.value === "all" ? "" :
+      new Date(Date.parse(end+"T00:00:00Z")-(Number(picker.value)-1)*86400000).toISOString().slice(0,10);
+    const invalid = custom && (!start || !end || start > end);
+    visibleSeries.clear();
+    for (const [key, records] of series) {
+      const matching = picker.value === "all" ? records :
+        records.filter(p => !invalid && p.Дата >= start && p.Дата <= end);
+      if (matching.length) visibleSeries.set(key, matching);
+    }
+    range.textContent = invalid ? "Укажите обе даты. Начало периода должно быть не позже окончания." :
+      (start ? shortDate(start)+" — "+shortDate(end)+" · " : "")+"Показателей за период — "+visibleSeries.size;
     const words = [normalize(search.value)];
     const counts = new Map(tabs.map((t) => [t.name, 0]));
     select.replaceChildren();
     const groups = new Map();
-    for (const [key, entries] of series) {
+    for (const [key, entries] of visibleSeries) {
       const r = entries.at(-1),
         group = r["Группа"] || "Другие показатели";
       const title =
@@ -7068,11 +7088,13 @@ function renderLabTrends() {
     }
     const empty = !select.options.length;
     count.textContent = empty
-      ? "Ничего не найдено. Измените запрос или фильтр."
-      : "По последнему результату каждого показателя";
-    for (const elem of [label, period, chart, summary, details, legend])
+      ? (invalid ? "" : !visibleSeries.size ? "За этот период измерений нет. Выберите другие даты." : "Ничего не найдено. Измените запрос или фильтр.")
+      : "По последнему результату каждого показателя за выбранный период";
+    for (const elem of [label, chart, summary, details, legend])
       elem.hidden = empty;
     if (empty) {
+      list.replaceChildren();
+      summary.textContent = "";
       template = undefined;
       return;
     }
@@ -7085,13 +7107,14 @@ function renderLabTrends() {
   const picker = el("select", "", el("label", "Период графика", period));
   for (const [value,title] of [["all","За всё время"],["7","За неделю"],["30","За месяц (30 дней)"],["365","За год (365 дней)"],["custom","Выбрать даты"]])
     picker.add(new Option(title,value));
+  panel.insertBefore(period,search.parentElement);
   const dates = el("div", "", period);
   dates.className = "lab-dates";
   const from = field(dates,"С даты","date");
   const to = field(dates,"По дату включительно","date");
   const range = el("small","",period);
   range.setAttribute("aria-live","polite");
-  picker.onchange = from.onchange = to.onchange = update;
+  picker.onchange = from.onchange = to.onchange = refresh;
   const legend = el("small", undefined, panel);
   legend.className = "lab-legend";
   const chart = el("canvas", undefined, panel);
@@ -7122,25 +7145,10 @@ function renderLabTrends() {
   }
   function update() {
     labMetric = select.value;
-    points = [...series.get(labMetric)].sort((a, b) =>
+    points = [...visibleSeries.get(labMetric)].sort((a, b) =>
       a["Дата"].localeCompare(b["Дата"]),
     );
     const lastRecord = points.at(-1);
-    const custom = picker.value === "custom";
-    dates.hidden = !custom;
-    if (!from.dataset.initialized) {
-      from.value = points[0].Дата;
-      to.value = today();
-      from.dataset.initialized = "1";
-    }
-    const end = custom ? to.value : today();
-    const start = custom ? from.value : picker.value === "all" ? "" :
-      new Date(Date.parse(end+"T00:00:00Z")-(Number(picker.value)-1)*86400000).toISOString().slice(0,10);
-    const invalid = custom && (!start || !end || start > end);
-    if (picker.value !== "all")
-      points = points.filter(p => !invalid && p.Дата >= start && p.Дата <= end);
-    range.textContent = invalid ? "Укажите обе даты. Начало периода должно быть не позже окончания." :
-      (start ? shortDate(start)+" — "+shortDate(end)+" · " : "")+"Результатов за период — "+points.length;
     chart.hidden = legend.hidden = details.hidden = !points.length;
     list.replaceChildren();
     positions = [];
@@ -7148,7 +7156,7 @@ function renderLabTrends() {
     template = Object.fromEntries(
       ["Показатель", "Группа", "Единица"].map((name) => [name, lastRecord[name]]),
     );
-    if (!latest) { summary.textContent = invalid ? "" : "За этот период измерений нет. Выберите другие даты."; return; }
+    if (!latest) return;
     legend.textContent = points.some((p) => refs.get(p))
       ? "┄┄ Границы нормы по датам · оранжевые точки вне нормы"
       : "Нет границ нормы. Введите их через «Изменить результат».";
