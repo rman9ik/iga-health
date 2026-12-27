@@ -114,6 +114,11 @@ async function documentResult(route){
 function openReminder(){
   if(!pendingReminder||doctor||local||expired||!db||!data||busy||dirty||document.querySelector("dialog[open]"))return
   const route=pendingReminder
+  if(route==="demo-med"||route==="demo-monitor"){
+    pendingReminder=null
+    quickReminder(route.slice(5),today(),"00:00",true)
+    return
+  }
   if(/^(stock|exam)@[\w-]{1,128}$/.test(route)){
     if(!rows.length&&!verified)return
     pendingReminder=null
@@ -1952,10 +1957,10 @@ function snoozeClock(time,now,delta){
   const total=Number(base.slice(0,2))*60+Number(base.slice(3))+delta
   return total>=1440?"":String(Math.floor(total/60)).padStart(2,"0")+":"+String(total%60).padStart(2,"0")
 }
-function quickReminder(kind,date,time){
-  const events=agendaFor(date).filter(e=>e.time===time&&(e.m?"med":e.item.metrics?"monitor":"routine")===kind)
+function quickReminder(kind,date,time,demo=false){
+  const events=demo?[{date,time,demo,m:kind==="med"?{name:"Тестовый препарат"}:null,item:{title:"Тестовый мониторинг",metrics:true},missing:["АД","Пульс"]}]:agendaFor(date).filter(e=>e.time===time&&(e.m?"med":e.item.metrics?"monitor":"routine")===kind)
   if(!events.length&&kind==="monitor"&&!availableLabRows("dailyRoutine").some(x=>x.Дата<=date))return false
-  const dialog=labDialog((kind==="med"?"Приём лекарств":kind==="monitor"?"Мониторинг":"Событие")+" · "+time)
+  const dialog=labDialog(demo?"Тест · Без сохранения":(kind==="med"?"Приём лекарств":kind==="monitor"?"Мониторинг":"Событие")+" · "+time)
   dialog.classList.add("quick-reminder")
   if(!events.length){
     el("p","Нет ожидающих событий на это время. Возможно, событие уже отмечено или перенесено.",dialog)
@@ -1969,6 +1974,14 @@ function quickReminder(kind,date,time){
     el("strong",m?m.name:item.title,row)
     if(m||missing.length)el("small",m?[m.dose,m.doseDetail].filter(Boolean).join(" · "):missing.join(", "),row)
     function act(status){
+      if(demo){
+        if(m){dialog.close();note("Тест завершён. Отметка не сохранена.");return}
+        const form=labDialog("Тест · Без сохранения")
+        dialog.close()
+        for(const label of ["Верхнее АД","Нижнее АД","Пульс"])field(form,label,"number","",false).addEventListener("input",e=>e.stopPropagation())
+        btn("Завершить тест",()=>form.close(),form)
+        return
+      }
       if(!dialog.isConnected||!dialog.open||doctor||busy||dirty)return
       if(today()!==date||!agendaFor(date).some(e=>e.time===time&&(m?m===e.m:item===e.item))){
         dialog.close();note("Событие изменилось. Проверьте расписание.");return
@@ -1982,7 +1995,7 @@ function quickReminder(kind,date,time){
     }else if(item.metrics)btn("Внести показатели",()=>act(),row).className="primary"
     delayControls(event,clock,dialog,row)
   }
-  el("small","Перенос действует только сегодня после синхронизации.",dialog)
+  if(!demo)el("small","Перенос действует только сегодня после синхронизации.",dialog)
   return true
 }
 function snoozeEvent({date,time,m,item},clock){
@@ -1994,7 +2007,7 @@ function snoozeEvent({date,time,m,item},clock){
   delayControls({date,time,m,item},clock,dialog,dialog)
   el("small","После синхронизации напоминание перенесётся только на сегодня. Остальные дни не изменятся.",dialog)
 }
-function delayControls({date,time,m,item},clock,dialog,parent){
+function delayControls({date,time,m,item,demo},clock,dialog,parent){
   const now=clock.format(new Date())
   el("p",time>now?"Прибавить к времени события":"Отложить от текущего времени",parent)
   const options=el("div",undefined,parent)
@@ -2007,6 +2020,7 @@ function delayControls({date,time,m,item},clock,dialog,parent){
   const error=el("p","",parent)
   error.setAttribute("role","alert")
   function apply(t){
+    if(demo){dialog.close();note("Тест завершён. Расписание не изменено.");return}
     if(!dialog.open||!dialog.isConnected||doctor||busy||dirty)return
     if(today()!==date||!agendaFor(date).some(e=>e.time===time&&(m?m===e.m:item===e.item))){
       error.textContent="Событие изменилось. Откройте его заново.";return
@@ -4522,6 +4536,13 @@ function pushPanel(){
  input.type="checkbox";input.checked=state.options?state.options[id]===true:id!=="repeat";input.style.width="auto";l.append(" "+label)
  }
  el("p","По времени Алматы и последним данным в облаке. Уведомления могут задержаться. Названия препаратов скрыты.",panel)
+ btn("Проверить два быстрых уведомления",async()=>{
+   if(Notification.permission!=="granted"){msg.textContent="Сначала включите уведомления на этом устройстве.";return}
+   const checks=await Promise.allSettled(["med","monitor"].map(kind=>reg.showNotification("IgA · Тест · "+(kind==="med"?"Лекарства":"Мониторинг"),{
+     body:"Нажмите для проверки без сохранения в дневник.",data:{route:"demo-"+kind},tag:"demo-"+kind
+   })))
+   msg.textContent="Показано на этом устройстве · "+checks.filter(x=>x.status==="fulfilled").length+" из 2"
+ },panel)
  const save=btn("",()=>run("save"),panel),test=btn("Проверить",()=>run("test"),panel),off=btn("Отключить",()=>run("off"),panel)
  function draw(){
  const on=!!state.options
