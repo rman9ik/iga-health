@@ -973,6 +973,14 @@ main>h3{margin:20px 0 8px}
 .event-line button:not(nav button){margin:0;background:var(--accent);color:var(--card);border:none;font-weight:600;padding:8px 12px;border-radius:12px;font-size:.89rem}
 .next-event details{margin:12px 0 0}
 .next-event summary{cursor:pointer;color:var(--muted);font-size:.9rem}
+.event-line button.delay-link:not(nav button){background:transparent;color:var(--accent);border:1px solid var(--line)}
+.delay-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.delay-options button:not(nav button){margin:0;padding:10px 2px;font-weight:700}
+.delay-options small{display:block;margin-top:4px;font-size:1rem;color:var(--accent)}
+.snooze>strong{display:block;margin-top:12px}
+.snooze>small{display:block;margin:10px 0}
+.snooze>h3{display:inline-block;margin:0 12px 0 0}
+@media(max-width:520px){.event-line>div{flex-basis:100%}.event-line button:not(nav button){flex:auto}}
 main form>h3{font-size:1rem;color:var(--accent);border-bottom:1px solid var(--line);padding:8px 0}
 @media(max-width:520px){
   .day-summary>article{display:grid;grid-template-columns:1fr auto;gap:4px 10px;align-items:center}

@@ -1946,6 +1946,61 @@ function tickAgenda(){
 }
 setInterval(tickAgenda,10000)
 document.addEventListener("visibilitychange",tickAgenda)
+function snoozeClock(time,now,delta){
+  const base=time>now?time:now
+  const total=Number(base.slice(0,2))*60+Number(base.slice(3))+delta
+  return total>=1440?"":String(Math.floor(total/60)).padStart(2,"0")+":"+String(total%60).padStart(2,"0")
+}
+function snoozeEvent({date,time,m,item},clock){
+  if(doctor||busy||dirty||today()!==date)return
+  const dialog=labDialog("Отложить на сегодня")
+  dialog.classList.add("snooze")
+  const name=m?m.name:item.title
+  el("strong",time+" · "+name,dialog)
+  const now=clock.format(new Date())
+  el("p",time>now?"Прибавить к времени события":"Отложить от текущего времени",dialog)
+  const options=el("div",undefined,dialog)
+  options.className="delay-options"
+  const input=field(dialog,"Другое время сегодня · Алматы","time","",true)
+  input.addEventListener("input",event=>event.stopPropagation())
+  input.min=snoozeClock(time,now,1)||"23:59"
+  const error=el("p","",dialog)
+  error.setAttribute("role","alert")
+  function apply(t){
+    if(!dialog.open||!dialog.isConnected||doctor||busy||dirty)return
+    if(today()!==date||!agendaFor(date).some(e=>e.time===time&&(m?m===e.m:item===e.item))){
+      error.textContent="Событие изменилось. Откройте его заново.";return
+    }
+    if(!t||t<=time||t<=clock.format(new Date())){
+      error.textContent="Выберите более позднее время до конца сегодняшнего дня.";return
+    }
+    if(m?dailyMeds(date).some(other=>other!==m&&other.name===m.name&&doseTime(other,date)===t):dailyRoutine(date).some(other=>other!==item&&other.time===t)){
+      error.textContent=m?"На это время уже назначен приём этого лекарства.":"На это время уже назначено событие. Выберите другое время.";return
+    }
+    dialog.close()
+    commit(()=>{
+      if(m)return changeDoseTime(m,date,t,true,scheduleOffset(date,1))
+      const series=item.seriesId||item.slotId||item.time
+      splitRoutineDay(item,date,series)
+      // A new record gets its own push receipt even if the old alert already fired.
+      data.lab.push({...retimeException(item,t),Дата:date,lastDay:date,slotId:series,
+        baseTime:item.baseTime||item.time,exception:true})
+    })
+  }
+  for(const delta of [15,30,60]){
+    const t=snoozeClock(time,now,delta)
+    const b=btn("+"+delta+" мин",()=>apply(t),options)
+    el("small",t||"Завтра",b)
+    b.disabled=!t
+  }
+  const save=btn("Перенести на выбранное время",()=>apply(input.value),dialog)
+  save.className="primary"
+  if(!snoozeClock(time,now,1)){
+    save.disabled=input.disabled=true
+    error.textContent="Сегодня уже нет более позднего времени."
+  }
+  el("small","После синхронизации напоминание перенесётся только на сегодня. Остальные дни не изменятся.",dialog)
+}
 function agendaCard(date){
   const card=el("section")
   card.className="next-event"
@@ -1967,6 +2022,7 @@ function agendaCard(date){
     else if(item.metrics)btn("Внести показатели",()=>{
       if(valid())openMeasurements(date,item,time,true)
     },row)
+    btn("Отложить",()=>{if(valid())snoozeEvent(e,clock)},row).className="delay-link"
   }
   updateAgenda=()=>{
     if(!card.isConnected)return
@@ -4917,6 +4973,13 @@ function preserveRoutine(next,changes){
   if(!next.lastDay||cursor<=next.lastDay)parts.push({...next,Дата:cursor})
   return parts
 }
+function splitRoutineDay(item,start,series){
+  if(item.seriesUntil===undefined)item.seriesUntil=item.lastDay||""
+  if(item.seriesUntil!==item.Дата)item.seriesId=series
+  if(item.exception===undefined)item.exception=false
+  if(!item.lastDay||item.lastDay>start)data.lab.push({...item,Дата:scheduleOffset(start,1),seriesId:series,slotId:series,exception:false})
+  item.lastDay=scheduleOffset(start,-1)
+}
 function editSchedule(item=null,medicine=false){
   if(doctor||day<today())return
   const start=day
@@ -5005,14 +5068,8 @@ function editSchedule(item=null,medicine=false){
   const related=x=>x!==item&&(!x.lastDay||x.lastDay>=cutoff())&&(x.seriesId||x.slotId||x.time)===series
   function splitRoutine(){
     const previous=new Date(Date.parse(cutoff())-86400000).toISOString().slice(0,10)
-    if(only()){
-      if(item.seriesUntil===undefined)item.seriesUntil=item.lastDay||""
-      if(item.seriesUntil!==item.Дата)item.seriesId=series
-      if(item.exception===undefined)item.exception=false
-      if(!item.lastDay||item.lastDay>start)data.lab.push({...item,Дата:tomorrow,seriesId:series,slotId:series,exception:false})
-    }else{
-      for(const x of availableLabRows("dailyRoutine").filter(related))x.lastDay=previous
-    }
+    if(only())return splitRoutineDay(item,start,series)
+    for(const x of availableLabRows("dailyRoutine").filter(related))x.lastDay=previous
     item.lastDay=previous
   }
   const title=medicine?null:field(f,"Название","text",item?.title||"",true)
