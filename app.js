@@ -114,6 +114,7 @@ async function documentResult(route){
 function openReminder(){
   if(!pendingReminder||doctor||local||expired||!db||!data||busy||dirty||document.querySelector("dialog[open]"))return
   const route=pendingReminder
+  if(route==="chat"){pendingReminder=null;go("chat");return}
   if(route==="iqos"){pendingReminder=null;go("iqos");return}
   if(route==="demo-med"||route==="demo-monitor"){
     pendingReminder=null
@@ -163,6 +164,10 @@ function openReminder(){
   }else note("Пункт на "+time+" больше не найден. Проверьте расписание.")
 }
 navigator.serviceWorker?.addEventListener("message",event=>{
+  if(doctor&&chatSession&&event.data?.type==="iga-reminder"&&event.data.route==="chatguest@"+chatSession.link){
+    if(tab!=="chat")openGuestChat();
+    return;
+  }
   if(event.data?.type!=="iga-reminder"||doctor||local)return
   if(dirty||document.querySelector("dialog[open]")){
     if(!confirm("Открыть напоминание? Несохранённый ввод будет потерян."))return
@@ -505,6 +510,7 @@ setInterval(() => {
 }, 45000);
 let epoch = 0;
 function lock() {
+  chatCount=0;
   savedScreens.clear();
   updateAgenda=null
   document.querySelector("#live-warning")?.remove();
@@ -1029,6 +1035,7 @@ function cards(items) {
     button.setAttribute("aria-label", screens[screen]);
     button.className = "link-card";
     button.dataset.destination = screen;
+    if(screen==="chat")el("span",chatCount?" · "+chatCount:"",button).dataset.mailCount="";
     button.title = caption;
     button.setAttribute("aria-description",caption);
     el("small", tileText[screen] || caption, button);
@@ -3025,6 +3032,57 @@ function drawWellness(canvas, points, seriesCount, active = -1) {
   }
 }
 let chatSession=null;
+function openGuestChat(){
+  if(!chatSession)return;
+  if(data)return go("chat");
+  tab="chat";main.replaceChildren();el("h2","Связь с пациентом");chatPage();
+}
+function mailRpc(p){
+  return shareRPC({p:{...chatSession,...p}},doctor?null:db,"mail");
+}
+let chatCount=0;
+function showUnread(n){
+  chatCount=n;
+  for(const b of document.querySelectorAll('[data-mail-count]'))b.textContent=n?" · "+n:"";
+}
+async function countMail(){
+  if(document.hidden||(!chatSession&&(doctor||local||!db||expired))||tab==="chat")return;
+  const user=db;
+  try{const r=await mailRpc({});if(user===db)showUnread(r.count)}catch{showUnread(0)}
+}
+setInterval(countMail,30000);
+function mailControls(panel){
+  const hint=el("p","",panel);
+  if(!navigator.serviceWorker||!window.PushManager||!window.Notification){
+    hint.textContent="Для push на iPhone откройте приложение с экрана «Домой».";
+    return;
+  }
+  let reg,sub,state;
+  const toggle=btn("Уведомления о сообщениях",async()=>{
+    toggle.disabled=true;
+    try{
+      if(!state)throw Error();
+      if(!state.on && await Notification.requestPermission()!=="granted")throw Error();
+      sub??=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:state.key});
+      state=await mailRpc({sub:sub.toJSON(),enable:!state.on});
+      paint();
+    }catch{hint.textContent="Не удалось изменить подписку. Проверьте разрешения и доступ к переписке."}
+    finally{toggle.disabled=false}
+  },panel);
+  toggle.disabled=true;
+  function paint(){
+    hint.textContent=state.on?"Push о сообщениях включены":"Push о сообщениях выключены";
+    toggle.textContent=state.on?"Выключить push":"Включить push";
+    toggle.disabled=false;
+  }
+  (async()=>{
+    reg=await navigator.serviceWorker.ready;
+    sub=await reg.pushManager.getSubscription();
+    if(!panel.isConnected)return;
+    state=await mailRpc({sub:sub?.toJSON()});
+    paint();
+  })().catch(()=>hint.textContent="Подписка недоступна. Проверьте доступ к переписке.");
+}
 function chatPage(){
   if(doctor?!chatSession:local||expired||!auth)return note("Для переписки нужен вход в облачный профиль.");
   const owner=doctor?null:db, session=chatSession;
@@ -3050,6 +3108,9 @@ function chatPage(){
   const feedback=el("p","",panel);
   feedback.role="status";
   const refreshChat=btn("Обновить",()=>load(),panel);
+  const alerts=el("details",undefined,panel);
+  el("summary","Уведомления о сообщениях",alerts);
+  alerts.ontoggle=()=>{if(alerts.open){alerts.ontoggle=null;mailControls(alerts)}};
   el("small","Для несрочных вопросов. Переписка хранится в облаке. Рекомендации не меняют назначения автоматически.",panel);
   form.onsubmit=e=>{
     e.preventDefault();
@@ -3082,14 +3143,15 @@ function chatPage(){
         btn("Гостевой доступ",()=>go("guest"),controls);
       }else status.textContent="Переписка с пациентом";
       form.hidden=!result.allow;
-      if(auto && list.dataset.last===String(result.items.at(-1)?.id))return;
+      alerts.hidden=!result.allow;
+      if(action.before)btn("К последним",()=>load(),controls);
+      if(result.items.length===50)btn("Ранее",()=>load({before:result.items[0].id}),controls);
+      if(auto && list.dataset.last===String(result.items.at(-1)?.id)){mark();return}
       before=action.before||null;
       list.dataset.last=String(result.items.at(-1)?.id);
       const bottom=list.scrollHeight-list.clientHeight-list.scrollTop<30;
       const pos=list.scrollTop;
       list.replaceChildren();
-      if(before)btn("К последним",()=>load(),controls);
-      if(result.items.length===50)btn("Ранее",()=>load({before:result.items[0].id}),controls);
       if(!result.items.length)el("p","Сообщений пока нет.",list);
       for(const m of result.items){
         const bubble=el("div",undefined,list);
@@ -3099,12 +3161,21 @@ function chatPage(){
         el("small",(m.archived?"Архив · ":"")+new Date(m.sent).toLocaleString("ru",{dateStyle:"short",timeStyle:"short"}),bubble);
       }
       list.scrollTop=!auto||bottom?list.scrollHeight:pos;
+      mark();
     }catch{
       status.textContent=doctor?"Переписка недоступна. Проверьте связь и разрешение пациента.":"Не удалось обновить переписку. Проверьте соединение.";
       if(action.body)feedback.textContent="Отправка не подтверждена. Повторите попытку.";
       if(doctor){list.replaceChildren();delete list.dataset.last;form.hidden=true}
     }finally{pending=false;send.disabled=refreshChat.disabled=input.disabled=kind.disabled=false}
   }
+  let seen="";
+  function mark(){
+    const id=list.dataset.last;
+    if(!id||id==="undefined"||id===seen||before||document.hidden||list.scrollHeight-list.clientHeight-list.scrollTop>30)return;
+    seen=id;
+    mailRpc({read:id}).then(r=>{if(panel.isConnected)showUnread(r.count)}).catch(()=>seen="");
+  }
+  list.onscroll=mark;
   load();
   const timer=setInterval(()=>{
     if(!panel.isConnected)return clearInterval(timer);
@@ -3112,6 +3183,7 @@ function chatPage(){
   },15000);
 }
 function journal() {
+  countMail();
   el("h3","Здоровье и обследования")
   cards([
     ["health", "Измерения и симптомы"],
@@ -3604,16 +3676,25 @@ async function readLive(token, key, message, clear, ticket) {
       if (head.stamp === current) return;
       const fresh = new Map(),
         groups = [];
-      for (const [i, tag] of head.parts.entries()) {
+      let next=0,done=0;
+      const chunks=[];
+      async function worker(){
+       while(next<head.parts.length){
+        const i=next++,tag=head.parts[i];
         check(job === serial);
-        message.textContent =
-          "Обновление · " + (i + 1) + " / " + head.parts.length;
         let bytes = cache.get(tag);
         if (!bytes) {
           const part = await read(i + 1, head.rev);
           bytes = new Uint8Array(await openPart(key, token, tag, part.body));
         }
-        fresh.set(tag, bytes);
+        check(job===serial);
+        chunks[i]=bytes;
+        fresh.set(tag,bytes);
+        message.textContent="Загружено · "+(++done)+" / "+head.parts.length;
+       }
+      }
+      await Promise.all(Array.from({length:4},worker));
+      for(const bytes of chunks){
         if (bytes[0]) groups.push([]);
         groups.at(-1).push(bytes.subarray(1));
       }
@@ -3643,7 +3724,11 @@ async function readLive(token, key, message, clear, ticket) {
         new Date(head.stamp).toLocaleString("ru") +
         " · доступ " +
         liveDate(head.until);
-      if(tab==="chat" && main.querySelector(".chat-list"))return;
+      if(tab==="chat" && main.querySelector(".chat-list")){
+        if(!main.querySelector(".screen-title")&&!main.querySelector(".chat-back"))
+          main.prepend(Object.assign(document.createElement("button"),{textContent:"‹ Журнал",className:"chat-back",onclick:()=>go("journal")}));
+        return;
+      }
       render();
     } catch {
       hide();
@@ -4992,6 +5077,10 @@ function guestLogin(token, message, clear) {
         header,
       );
       chatSession={link:token,ticket:result.ticket};
+      const quick=btn("Переписка",openGuestChat,header);
+      el("span","",quick).dataset.mailCount="";
+      countMail();
+      if(pendingReminder==="chat"){pendingReminder=null;openGuestChat()}
       await readLive(token, key, message, clear, result.ticket);
     } catch {
       message.textContent =
@@ -5121,6 +5210,9 @@ function render() {
     if (doctor && k === "settings") return;
     const b = btn(v, () => go(k,undefined,true), nav);
     b.dataset.screen = k;
+    if(k==="journal"&&(chatSession||(!local&&!doctor))){
+      el("span",chatCount?" · "+chatCount:"",b).dataset.mailCount="";
+    }
     if (k === (parents[tab] ?? tab)) {
       b.className = "active";
       b.setAttribute("aria-current", "page");
@@ -8826,6 +8918,7 @@ function enablePullRefresh(reg) {
     if(run)refreshApp();
   });
 }
+if (doctorMode==="guest" && "serviceWorker" in navigator)navigator.serviceWorker.register("./sw.js",{updateViaCache:"none"}).catch(()=>{});
 if (!doctor && "serviceWorker" in navigator) {
   navigator.serviceWorker
     .register("./sw.js", { updateViaCache: "none" })

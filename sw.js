@@ -1,4 +1,4 @@
-const CACHE = "iga-shell-v2-rc7-chat96";
+const CACHE = "iga-shell-v2-rc7-mail97";
 const unreadCache="iga-unread-v1"
 let badgeTask=Promise.resolve()
 function badge(action,id){
@@ -20,10 +20,12 @@ self.addEventListener("message",e=>{
 self.addEventListener("push",event=>{
  let d={}
  try{d=event.data.json()}catch{}
- const route=/^(?:iqos|(med|monitor|routine)@\d{4}-\d\d-\d\d@\d\d:\d\d|(stock|exam)@[\w-]{1,128}|(done|partial|duplicate|linked|review)@[a-f0-9]{64}@(pdf|jpg|png)@\d+)$/.test(d?.kind)?d.kind:""
+ const route=/^(?:chat|chatguest@[a-f0-9-]{36}|iqos|(med|monitor|routine)@\d{4}-\d\d-\d\d@\d\d:\d\d|(stock|exam)@[\w-]{1,128}|(done|partial|duplicate|linked|review)@[a-f0-9]{64}@(pdf|jpg|png)@\d+)$/.test(d?.kind)?d.kind:""
  if(route)d.kind=route.split("@")[0]
  const body=d.kind==="test"?"Проверка пройдена. Уведомления работают.":[d.kind==="med"?"Проверьте расписание и отметки приёма.":"",d.exam?"Скоро обследование. Откройте план.":""].filter(Boolean).join(" ")
  const messages=new Map([
+  ["chat","Новое сообщение. Открыть переписку."],
+  ["chatguest","Новое сообщение. Открыть переписку."],
   ["iqos","Дневной лимит стиков достигнут. Откройте журнал IQOS."],
   ["exam","Скоро обследование. Откройте пункт плана."],
   ["monitor","Пора внести недостающие измерения за сегодня."],
@@ -46,6 +48,12 @@ self.addEventListener("notificationclick",event=>{
  event.waitUntil((async()=>{
  const url=self.registration.scope,route=event.notification.data?.route
  const windows=await self.clients.matchAll({type:"window"})
+ if(route?.startsWith("chatguest@")){
+   const link=route.split("@")[1];
+   const guest=windows.find(w=>new URL(w.url).searchParams.get("doctor")==="guest"&&new URL(w.url).hash==="#"+link);
+   if(guest){await guest.focus();guest.postMessage({type:"iga-reminder",route});return}
+   return self.clients.openWindow(url+"?doctor=guest&reminder=chat#"+link)
+ }
  const existing=windows.find(w=>w.url===url||w.url.startsWith(url+"?reminder=")||w.url.startsWith(url+"#notice="))
  if(existing){
    await existing.focus()
