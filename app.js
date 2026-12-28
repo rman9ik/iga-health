@@ -6,6 +6,7 @@ import { sync, cloud } from "./src/cloud.js";
 import {
   check,
   validate,
+  validateSharedMetadata,
   change,
   same,
   sha,
@@ -3264,6 +3265,16 @@ const liveDate = (d) =>
   d === "infinity" ? "до отключения" : "до " + new Date(d).toLocaleString("ru");
 const fromHex = (s) => Uint8Array.from(s.match(/../g), (v) => parseInt(v, 16));
 let liveBusy = null;
+// Repeating the first encrypted index tag marks the end of the index.
+// The repeated reference costs no extra upload or download.
+function indexSize(parts){
+  return parts.indexOf(parts[0],1);
+}
+const sharedFiles=new WeakMap();
+async function resolveDocument(doc,active){
+  const loader=sharedFiles.get(doc);
+  return loader?loader(active):doc;
+}
 async function publishLive(
   owner,
   link,
@@ -3274,7 +3285,8 @@ async function publishLive(
   const list = await owner.all();
   check(owner === db && !list.some((r) => r.op || blocked(r)));
   const rev = list.reduce((n, r) => n + r.version, 0);
-  if (hours === undefined && (!link.active || rev === link.rev)) return;
+  const lazy=manage===guestManage;
+  if (hours === undefined && (!link.active || (rev === link.rev && (!lazy||indexSize(link.parts)>0)))) return;
   const { token, secret, epoch } = link;
   const key = await shareKey(fromHex(secret), "encrypt");
   const known = new Set(link.parts),
@@ -3283,11 +3295,12 @@ async function publishLive(
     .filter((r) => r.value)
     .map(({ key, value }) => ({ key, value }));
   const heavy = (r) => r.value.fileData || r.value.image;
-  const groups = [
-    values.filter((r) => !heavy(r)),
-    ...values.filter(heavy).map((r) => [r]),
-  ];
+  const index=values.filter(r=>!heavy(r));
+  const groups=values.filter(heavy).map(r=>[r]);
+  if(!lazy)groups.unshift(index);
+  else groups.push(index);
   for (const [i, group] of groups.entries()) {
+    const start=parts.length;
     check(owner === db);
     progress("Обновление данных · " + (i + 1) + " / " + groups.length);
     const bytes = await new Response(
@@ -3309,6 +3322,15 @@ async function publishLive(
         check(await manage(owner, "put", { token, epoch, tag, body }));
         known.add(tag);
       }
+    }
+    if(lazy && group!==index){
+      const {key,value}=group[0];
+      const {fileData,image,...meta}=value;
+      index.push({key,value:meta,start,count:parts.length-start});
+    }else if(lazy){
+      const tags=parts.splice(start);
+      parts.unshift(...tags,tags[0]);
+      check(parts.length<=256);
     }
   }
   check(
@@ -3674,12 +3696,18 @@ async function readLive(token, key, message, clear, ticket) {
       if (Number.isFinite(deadline))
         expiry = setTimeout(hide, deadline - Date.now());
       if (head.stamp === current) return;
+      const size=ticket?indexSize(head.parts):-1;
+      if(ticket && size<1){
+        message.textContent="Ожидание каталога. Пациенту нужно синхронизировать обновлённое приложение. Повторим автоматически.";
+        return;
+      }
+      const total=ticket?size:head.parts.length;
       const fresh = new Map(),
         groups = [];
       let next=0,done=0;
       const chunks=[];
       async function worker(){
-       while(next<head.parts.length){
+       while(next<total){
         const i=next++,tag=head.parts[i];
         check(job === serial);
         let bytes = cache.get(tag);
@@ -3690,7 +3718,7 @@ async function readLive(token, key, message, clear, ticket) {
         check(job===serial);
         chunks[i]=bytes;
         fresh.set(tag,bytes);
-        message.textContent="Загружено · "+(++done)+" / "+head.parts.length;
+        message.textContent=(ticket?"Загрузка записей · ":"Загружено · ")+(++done)+" / "+total;
        }
       }
       await Promise.all(Array.from({length:4},worker));
@@ -3705,7 +3733,11 @@ async function readLive(token, key, message, clear, ticket) {
           .pipeThrough(new DecompressionStream("gzip"));
         const list = await new Response(stream).json();
         for (const r of list) {
-          validate(r.key, r.value);
+          if(ticket && (r.key.startsWith("photo:")||r.value.labDocument===true)){
+            validateSharedMetadata(r.key,r.value);
+            check(Number.isInteger(r.start)&&r.start>=0&&Number.isInteger(r.count)&&r.count>0&&
+              size+1+r.start+r.count<=head.parts.length);
+          }else validate(r.key, r.value);
           items.push(r);
         }
       }
@@ -3719,6 +3751,43 @@ async function readLive(token, key, message, clear, ticket) {
       labObjectUrls.clear();
       rows = items;
       ({ data, keys } = snapshot(rows));
+      if(ticket){
+        const records=new Map(items.map(r=>[r.key,r]));
+        for(const doc of [...data.photo,...data.lab.filter(v=>v.labDocument===true)]){
+          const r=records.get(keys.get(doc));
+          sharedFiles.set(doc,async active=>{
+            const valid=()=>active() && serial===job && current===head.stamp && Date.now()<deadline;
+            const checkAccess=async()=>{
+              check(valid());
+              const now=await read(0);
+              check(valid() && now?.stamp===head.stamp && now.rev===head.rev);
+            };
+            await checkAccess();
+            const buffers=[];
+            let pos=0;
+            async function fetchChunk(){
+              while(pos<r.count){
+                check(valid());
+                const n=pos++,i=size+1+r.start+n;
+                const part=await read(i+1,head.rev);
+                check(valid()&&part?.body);
+                const bytes=new Uint8Array(await openPart(key,token,head.parts[i],part.body));
+                check(bytes[0]===(n===0?1:0));
+                buffers[n]=bytes.subarray(1);
+              }
+            }
+            await Promise.all(Array.from({length:Math.min(4,r.count)},fetchChunk));
+            const payload=await new Response(new Blob(buffers).stream().pipeThrough(new DecompressionStream("gzip"))).json();
+            check(payload.length===1&&payload[0].key===r.key);
+            const full=payload[0].value;
+            validate(r.key,full);
+            const {image,fileData,...meta}=full;
+            check(JSON.stringify(meta)===JSON.stringify(r.value));
+            await checkAccess();
+            return full;
+          });
+        }
+      }
       message.textContent =
         "Обновлено " +
         new Date(head.stamp).toLocaleString("ru") +
@@ -7055,7 +7124,7 @@ function replaceDocument(doc) {
     }
   };
 }
-function showLabDocument(doc) {
+async function showLabDocument(doc) {
   const dialog = labDialog(doc["Название"]);
   el(
     "p",
@@ -7068,6 +7137,22 @@ function showLabDocument(doc) {
       .join(" · "),
     dialog,
   );
+  if(sharedFiles.has(doc)){
+    const status=el("p","Загружаю файл…",dialog);
+    status.role="status";
+    const active=()=>dialog.isConnected&&dialog.open;
+    try{
+      doc=await resolveDocument(doc,active);
+      if(!active())return;
+      status.remove();
+    }catch{
+      if(active()){
+        status.textContent="Не удалось загрузить файл. Проверьте связь и доступ к дневнику.";
+        btn("Повторить",()=>{dialog.close();showLabDocument(doc)},dialog);
+      }
+      return;
+    }
+  }
   if (doc.fileMime.startsWith("image/")) {
     const image = el("img", undefined, dialog);
     image.alt = "Бланк результата";
@@ -8327,23 +8412,36 @@ function photo() {
               Организация: "Дневник",
               "Имя файла": path,
               fileMime: "image/jpeg",
-              fileData: x.image.split(",")[1],
+              fileData: x.image?.split(",")[1],
             }
           : null;
+        if(x && sharedFiles.has(x))sharedFiles.set(photoDoc,async active=>{
+          const full=await resolveDocument(x,active);
+          return {...photoDoc,fileData:full.image.split(",")[1]};
+        });
         btn(
           "Посмотреть",
           () =>
             file ? projectPreview(item) : showLabDocument(doc || photoDoc),
           buttons,
         ).className = "primary";
-        btn(
+        const saveFile=btn(
           "Скачать",
-          () =>
+          async () =>{
+            const active=()=>saveFile.isConnected;
+            saveFile.disabled=true;
+            try{
+              const source=file||await resolveDocument(doc||photoDoc,active);
+              if(!active())return;
             download(
               path,
-              file || labDocumentBytes(doc || photoDoc),
+              file || labDocumentBytes(source),
               "application/octet-stream",
-            ),
+            );
+            }catch{
+              if(active())alert("Не удалось скачать файл. Проверьте связь и доступ к дневнику.");
+            }finally{saveFile.disabled=false}
+          },
           buttons,
         );
         if (doc && !doctor)

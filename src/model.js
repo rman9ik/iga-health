@@ -173,6 +173,12 @@ export function scheduled(m, day) {
   );
 }
 export function validate(key, value) {
+  validateRecord(key,value,false);
+}
+export function validateSharedMetadata(key,value){
+  validateRecord(key,value,true);
+}
+function validateRecord(key,value,metadata) {
   const [kind, ref, ...extra] = key.split(":");
   check(
     kinds.includes(kind) &&
@@ -237,10 +243,11 @@ export function validate(key, value) {
   } else if (kind === "photo") {
     check(
       validDay(value.date) &&
-        strings("note", "image") &&
+        strings("note") &&
         !Object.hasOwn(value, "digest"),
     );
-    bytes(value.image);
+    if(metadata)check(!Object.hasOwn(value,"image"));
+    else bytes(value.image);
   } else {
     check(validDay(value["Дата"]));
     if (kind === "lab" && value.labDocument === true) {
@@ -263,7 +270,8 @@ export function validate(key, value) {
               .split("\n")
               .every((k) => /^lab:[A-Za-z0-9_-]{1,128}$/.test(k))),
       );
-      labDocumentBytes(value);
+      if(metadata)check(!Object.hasOwn(value,"fileData") && Object.hasOwn(labMime,value.fileMime));
+      else labDocumentBytes(value);
     }
     if (kind === "lab" && value.labPlan === true) {
       check(
