@@ -1,4 +1,4 @@
-const CACHE = "iga-shell-v2-rc7-pair100";
+const CACHE = "iga-shell-v2-rc7-pair101";
 const unreadCache="iga-unread-v1"
 let badgeTask=Promise.resolve()
 function badge(action,id,route=""){
@@ -30,19 +30,18 @@ function badge(action,id,route=""){
 }
 self.addEventListener("message",e=>{
  if(e.data?.type==="iga-test-pair"){
-   const r=e.data.routes
-   if(!Array.isArray(r)||r.length!==2||!r.every((v,i)=>typeof v==="string"&&v.startsWith(i?"med@":"monitor@")&&/^(monitor|med)@\d{4}-\d\d-\d\d@\d\d:\d\d$/.test(v)))return
-   e.waitUntil(Promise.allSettled(r.map(async(route,i)=>{
+   const r=["test-monitor","test-med"]
+   e.waitUntil(badge("complete",r).then(()=>Promise.allSettled(r.map(async(route,i)=>{
      const id=self.crypto.randomUUID()
-     await self.registration.showNotification("IgA · Тест · "+route.slice(-5),{
+     await self.registration.showNotification("IgA · Тест · "+(i?"Лекарства":"Мониторинг"),{tag:route,
        body:(i?"Лекарства":"Мониторинг")+" · Проверка отметок на странице «Сегодня».",
        data:{route,id},icon:new URL("icon192.png",self.registration.scope).href})
      await badge("add",id,route)
-   })).then(results=>e.ports?.[0]?.postMessage(results.filter(x=>x.status==="fulfilled").length)))
+   }))).then(results=>e.ports?.[0]?.postMessage(results.reduce((m,x,i)=>x.status==="fulfilled"?m|(1<<i):m,0))))
  }
  if(e.data==="iga-read-all")e.waitUntil(badge("clear"))
  if(e.data?.type==="iga-completed"&&Array.isArray(e.data.routes))
-   e.waitUntil(badge("complete",e.data.routes.filter(r=>/^(monitor|med)@\d{4}-\d\d-\d\d@\d\d:\d\d$/.test(r))))
+   e.waitUntil(badge("complete",e.data.routes.filter(r=>r==="test-med"||r==="test-monitor"||/^(monitor|med)@\d{4}-\d\d-\d\d@\d\d:\d\d$/.test(r))).then(()=>e.ports?.[0]?.postMessage(true)))
 })
 self.addEventListener("push",event=>{
  let d={}
@@ -73,7 +72,7 @@ self.addEventListener("notificationclick",event=>{
  event.notification.close()
  event.waitUntil(badge("read",event.notification.data?.id))
  event.waitUntil((async()=>{
- const url=self.registration.scope,route=event.notification.data?.route
+ const url=self.registration.scope,route=event.notification.data?.route?.startsWith("test-")?"":event.notification.data?.route
  const windows=await self.clients.matchAll({type:"window"})
  if(route?.startsWith("chatguest@")){
    const link=route.split("@")[1];

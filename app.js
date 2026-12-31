@@ -2558,7 +2558,38 @@ function iqEntries(list){
     }
   }
 }
+function reminderTestMessage(worker,message){
+ return new Promise((resolve,reject)=>{
+   const ch=new MessageChannel()
+   const timer=setTimeout(()=>{ch.port1.close();reject(Error())},10000)
+   ch.port1.onmessage=e=>{clearTimeout(timer);ch.port1.close();resolve(e.data)}
+   worker.postMessage(message,[ch.port2])
+ })
+}
+function reminderTestCard(){
+ if(doctor||!Number(localStorage.getItem("iga-demo-pair")))return
+ const card=el("section")
+ card.className="card"
+ el("h2","Тест уведомлений",card)
+ const note=el("p","Нажимайте по одной кнопке и проверяйте значок и центр уведомлений. Записи в журнал не создаются.",card)
+ for(const [bit,route,label] of [[1,"test-monitor","Тест · Измерения внесены"],[2,"test-med","Тест · Принял"]]){
+   if(!(Number(localStorage.getItem("iga-demo-pair"))&bit))continue
+   const b=btn(label,async()=>{
+     b.disabled=true
+     try{
+       const reg=await navigator.serviceWorker.ready
+       await reminderTestMessage(reg.active,{type:"iga-completed",routes:[route]})
+       const left=Number(localStorage.getItem("iga-demo-pair"))&~bit
+       if(left)localStorage.setItem("iga-demo-pair",String(left))
+       else localStorage.removeItem("iga-demo-pair")
+       b.remove()
+       note.textContent=left?"Осталась одна тестовая отметка. Проверьте счётчик.":"Тест завершён. Проверьте значок и центр уведомлений."
+     }catch{b.disabled=false;note.textContent="Нет ответа. Повторите отметку."}
+   },card)
+ }
+}
 function overview() {
+  reminderTestCard()
   const date = today();
   agendaCard(date)
   const scheduledToday = dailyMeds(date);
@@ -5210,17 +5241,15 @@ function pushPanel(){
  el("p","По времени Алматы и последним данным в облаке. Уведомления могут задержаться. Названия препаратов скрыты.",panel)
  const pair=btn("Тест отметок на сегодня",async()=>{
    if(Notification.permission!=="granted"){msg.textContent="Сначала включите уведомления.";return}
-   const date=today(),list=agendaFor(date)
-   const now=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Almaty",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(new Date())
-   const pick=rows=>rows.find(e=>e.time>=now)||rows.at(-1)
-   const med=pick(list.filter(e=>e.m)),monitor=pick(list.filter(e=>e.item?.metrics))
-   if(!med||!monitor){msg.textContent="Для проверки нужны и приём, и мониторинг без отметок на сегодня.";return}
    pair.disabled=true
-   const ch=new MessageChannel()
-   const finish=text=>{clearTimeout(timer);ch.port1.close();msg.textContent=text;pair.disabled=false}
-   const timer=setTimeout(()=>finish("Нет ответа. Обновите приложение и повторите проверку."),10000)
-   ch.port1.onmessage=e=>finish("Показано "+e.data+" из 2 · мониторинг "+monitor.time+" · лекарства "+med.time+". Откройте «Сегодня» через значок приложения. Отмечайте только фактические действия.")
-   reg.active.postMessage({type:"iga-test-pair",routes:["monitor@"+date+"@"+monitor.time,"med@"+date+"@"+med.time]},[ch.port2])
+   try{
+     const mask=await reminderTestMessage(reg.active,{type:"iga-test-pair"})
+     if(!mask)throw Error()
+     localStorage.setItem("iga-demo-pair",String(mask))
+     go("today")
+     window.scrollTo(0,0)
+   }catch{msg.textContent="Не удалось показать тест. Проверьте разрешения и обновите приложение."}
+   finally{pair.disabled=false}
  },panel)
  btn("Проверить два быстрых уведомления",async()=>{
    if(Notification.permission!=="granted"){msg.textContent="Сначала включите уведомления на этом устройстве.";return}
