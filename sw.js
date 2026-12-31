@@ -1,12 +1,26 @@
-const CACHE = "iga-shell-v2-rc7-files98";
+const CACHE = "iga-shell-v2-rc7-slots99";
 const unreadCache="iga-unread-v1"
 let badgeTask=Promise.resolve()
-function badge(action,id){
+function badge(action,id,route=""){
  return badgeTask=badgeTask.then(async()=>{
+   if(action==="complete"){
+     const matches=new Set(id);
+     const shown=await self.registration.getNotifications?.().catch(()=>[])||[];
+     const cache=await caches.open(unreadCache);
+     for(const n of shown){
+       if(!matches.has(n.data?.route))continue;
+       n.close();
+       if(n.data.id)await cache.delete(new URL("unread/"+n.data.id,self.registration.scope).href);
+     }
+     for(const request of await cache.keys()){
+       const response=await cache.match(request);
+       if(response&&matches.has(await response.text()))await cache.delete(request);
+     }
+   }
    if(!self.navigator?.setAppBadge)return
    const cache=await caches.open(unreadCache)
    const key=new URL("unread/"+id,self.registration.scope).href
-   if(action==="add")await cache.put(key,new Response("1"))
+   if(action==="add")await cache.put(key,new Response(route||"1"))
    if(action==="read"&&id)await cache.delete(key)
    if(action==="clear")await caches.delete(unreadCache)
    const n=action==="clear"?0:(await cache.keys()).length
@@ -16,6 +30,8 @@ function badge(action,id){
 }
 self.addEventListener("message",e=>{
  if(e.data==="iga-read-all")e.waitUntil(badge("clear"))
+ if(e.data?.type==="iga-completed"&&Array.isArray(e.data.routes))
+   e.waitUntil(badge("complete",e.data.routes.filter(r=>/^(monitor|med)@\d{4}-\d\d-\d\d@\d\d:\d\d$/.test(r))))
 })
 self.addEventListener("push",event=>{
  let d={}
@@ -40,7 +56,7 @@ self.addEventListener("push",event=>{
  ])
  const id=self.crypto?.randomUUID?.()||String(Date.now())
  const title=/^(med|monitor|routine)@/.test(route)?"IgA · "+route.slice(-5):"IgA"
- event.waitUntil(Promise.all([self.registration.showNotification(title,{data:{route,id},body:messages.get(d.kind)||body||"Откройте дневник",icon:new URL("icon192.png",self.registration.scope).href}),badge("add",id)]))
+ event.waitUntil(Promise.all([self.registration.showNotification(title,{data:{route,id},body:messages.get(d.kind)||body||"Откройте дневник",icon:new URL("icon192.png",self.registration.scope).href}),badge("add",id,route)]))
 })
 self.addEventListener("notificationclick",event=>{
  event.notification.close()

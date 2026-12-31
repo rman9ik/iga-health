@@ -257,6 +257,7 @@ function display(list) {
   ({ data, keys } = snapshot(rows));
   status();
   render();
+  reconcileReminders();
   if(pendingReminder)queueMicrotask(openReminder)
 }
 async function refresh(target, force = false) {
@@ -6344,7 +6345,7 @@ function reportButtons(record, card) {
   if (!key || rows.some((r) => r.key === key && blocked(r))) return;
   btn("Прикрепить документ", () => showLabSources(record, linked, true), bar);
 }
-function recordForm(key, fields, editing, routineSlot, heading) {
+function recordForm(key, fields, editing, routineSlot, heading,scheduledDate) {
   dirty = true;
   main.replaceChildren();
   el("h2", heading || (editing ? "Изменить запись" : {health:"Измерения и симптомы",stock:"Новый препарат в аптечке",lab:"Новое обследование"}[key]||"Новая запись")).className =
@@ -6358,6 +6359,11 @@ function recordForm(key, fields, editing, routineSlot, heading) {
     }
     return field(f, n, t, editing ? (editing[n] ?? "") : v, r)
   });
+  if(routineSlot && key==="health"){
+    inputs[0].readOnly=true;
+    inputs[1].required=true;
+    el("small","Указано время по расписанию. Если измеряли позже, укажите фактическое время. Замер останется связан с этим событием.",f);
+  }
   const b = el(
     "button",
     editing ? "Сохранить изменения" : "Сохранить запись",
@@ -6370,12 +6376,27 @@ function recordForm(key, fields, editing, routineSlot, heading) {
     const values = Object.fromEntries(
       fields.map(([n], i) => [n, inputs[i].value]),
     );
-    if(routineSlot&&key==="health")values.routineSlot=routineSlot
+    if(routineSlot&&key==="health"){
+      if(!inputs.slice(2).some(n=>n.value.trim()))return alert("Введите хотя бы один показатель.");
+      values.routineSlot=routineSlot;
+    }
+    const owner=db;
     commit(() => {
       if (editing) Object.assign(editing, values);
       else {
         page = 0;
         data[key].push(values);
+      }
+    }).then(()=>{
+      if(!scheduledDate||owner!==db||dirty)return;
+      const item=dailyRoutine(scheduledDate).find(i=>(i.slotId||i.time)===routineSlot);
+      if(!item)return;
+      const missing=routineMissing(item,scheduledDate);
+      if(missing.length){
+        const info=el("p",item.time+" · Осталось внести — "+missing.join(", "));
+        info.className="note";
+        info.role="status";
+        main.querySelector(".screen-title")?.after(info);
       }
     });
   };
@@ -6398,8 +6419,26 @@ function openMeasurements(date,item,time=item?.time,fromHome=false){
   const names={"АД":["АД верхнее","АД нижнее"],"Пульс":["Пульс"],"Вес":["Вес кг"],"Температура":["Температура °C"],"Сатурация":["SpO2 %"],"Самочувствие":["Самочувствие / моча / высыпания"]}
   const list=item?routineMissing(item,date):["АД","Пульс","Вес","Температура","Сатурация"]
   const fields=healthFields(date).filter(([key])=>["Дата","Время",...list.flatMap(x=>names[x])].includes(key))
-  if(date!==today())fields[1][2]=time
-  recordForm("health",fields,null,item?.slotId||item?.time,time+" · "+(item?.title||"Ежедневный контроль"))
+  if(time)fields[1][2]=time
+  recordForm("health",fields,null,item?.slotId||item?.time,time+" · "+(item?.title||"Ежедневный контроль"),item?date:null)
+}
+function reconcileReminders(){
+  const worker=navigator.serviceWorker?.controller;
+  if(!worker||doctor||local||expired||!db)return;
+  const routes=[];
+  for(const date of [today(),scheduleOffset(today(),-1)]){
+    const checks=dailyRoutine(date).filter(x=>x.metrics);
+    const meds=dailyMeds(date);
+    for(const time of new Set(checks.map(x=>x.time))){
+      if(checks.filter(x=>x.time===time).every(x=>!routineMissing(x,date).length))
+        routes.push("monitor@"+date+"@"+time);
+    }
+    for(const time of new Set(meds.map(m=>doseTime(m,date)))){
+      if(meds.filter(m=>doseTime(m,date)===time).every(m=>data.logs[date+"|"+m.id]?.status))
+        routes.push("med@"+date+"@"+time);
+    }
+  }
+  if(routes.length)worker.postMessage({type:"iga-completed",routes});
 }
 function routineRow(item,date){
   const card=el("article")
