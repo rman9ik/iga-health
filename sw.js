@@ -1,4 +1,4 @@
-const CACHE = "iga-shell-v2-rc7-slots99";
+const CACHE = "iga-shell-v2-rc7-pair100";
 const unreadCache="iga-unread-v1"
 let badgeTask=Promise.resolve()
 function badge(action,id,route=""){
@@ -29,6 +29,17 @@ function badge(action,id,route=""){
  }).catch(()=>{})
 }
 self.addEventListener("message",e=>{
+ if(e.data?.type==="iga-test-pair"){
+   const r=e.data.routes
+   if(!Array.isArray(r)||r.length!==2||!r.every((v,i)=>typeof v==="string"&&v.startsWith(i?"med@":"monitor@")&&/^(monitor|med)@\d{4}-\d\d-\d\d@\d\d:\d\d$/.test(v)))return
+   e.waitUntil(Promise.allSettled(r.map(async(route,i)=>{
+     const id=self.crypto.randomUUID()
+     await self.registration.showNotification("IgA · Тест · "+route.slice(-5),{
+       body:(i?"Лекарства":"Мониторинг")+" · Проверка отметок на странице «Сегодня».",
+       data:{route,id},icon:new URL("icon192.png",self.registration.scope).href})
+     await badge("add",id,route)
+   })).then(results=>e.ports?.[0]?.postMessage(results.filter(x=>x.status==="fulfilled").length)))
+ }
  if(e.data==="iga-read-all")e.waitUntil(badge("clear"))
  if(e.data?.type==="iga-completed"&&Array.isArray(e.data.routes))
    e.waitUntil(badge("complete",e.data.routes.filter(r=>/^(monitor|med)@\d{4}-\d\d-\d\d@\d\d:\d\d$/.test(r))))

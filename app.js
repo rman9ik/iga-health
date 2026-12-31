@@ -5208,6 +5208,20 @@ function pushPanel(){
  input.type="checkbox";input.checked=state.options?state.options[id]===true:id!=="repeat";input.style.width="auto";l.append(" "+label)
  }
  el("p","По времени Алматы и последним данным в облаке. Уведомления могут задержаться. Названия препаратов скрыты.",panel)
+ const pair=btn("Тест отметок на сегодня",async()=>{
+   if(Notification.permission!=="granted"){msg.textContent="Сначала включите уведомления.";return}
+   const date=today(),list=agendaFor(date)
+   const now=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Almaty",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(new Date())
+   const pick=rows=>rows.find(e=>e.time>=now)||rows.at(-1)
+   const med=pick(list.filter(e=>e.m)),monitor=pick(list.filter(e=>e.item?.metrics))
+   if(!med||!monitor){msg.textContent="Для проверки нужны и приём, и мониторинг без отметок на сегодня.";return}
+   pair.disabled=true
+   const ch=new MessageChannel()
+   const finish=text=>{clearTimeout(timer);ch.port1.close();msg.textContent=text;pair.disabled=false}
+   const timer=setTimeout(()=>finish("Нет ответа. Обновите приложение и повторите проверку."),10000)
+   ch.port1.onmessage=e=>finish("Показано "+e.data+" из 2 · мониторинг "+monitor.time+" · лекарства "+med.time+". Откройте «Сегодня» через значок приложения. Отмечайте только фактические действия.")
+   reg.active.postMessage({type:"iga-test-pair",routes:["monitor@"+date+"@"+monitor.time,"med@"+date+"@"+med.time]},[ch.port2])
+ },panel)
  btn("Проверить два быстрых уведомления",async()=>{
    if(Notification.permission!=="granted"){msg.textContent="Сначала включите уведомления на этом устройстве.";return}
    const checks=await Promise.allSettled(["med","monitor"].map(kind=>reg.showNotification("IgA · Тест · "+(kind==="med"?"Лекарства":"Мониторинг"),{
